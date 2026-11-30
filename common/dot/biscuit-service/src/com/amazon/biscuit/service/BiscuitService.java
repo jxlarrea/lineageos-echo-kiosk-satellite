@@ -314,10 +314,25 @@ public final class BiscuitService extends Service {
         filter.addAction(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED);
         registerReceiver(mAudioReceiver, filter);
         followMuteTimeout();
+        turnChargingSoundOff();
         startInBluetoothSpeakerRole();
         // BiscuitService starts once per boot: carry on with an update TWRP
         // has just installed, or look for one.
         SystemUpdate.get(this).resume();
+    }
+
+    // Set once the charging sound was turned off on this settings database.
+    private static final String CHARGING_SOUNDS_MIGRATED = "echo_charging_sounds_off";
+
+    // No charging sound: the Dot has no battery. A fresh install has the
+    // setting from the image's defaults (overlay/). This turns it off once on
+    // a settings database from before them, so turning the sound back on with
+    // adb stays.
+    private void turnChargingSoundOff() {
+        ContentResolver resolver = getContentResolver();
+        if (Settings.Global.getString(resolver, CHARGING_SOUNDS_MIGRATED) != null) return;
+        Settings.Secure.putInt(resolver, Settings.Secure.CHARGING_SOUNDS_ENABLED, 0);
+        Settings.Global.putInt(resolver, CHARGING_SOUNDS_MIGRATED, 1);
     }
 
     // A Dot that never chose takes audio from phones, which is what pairing

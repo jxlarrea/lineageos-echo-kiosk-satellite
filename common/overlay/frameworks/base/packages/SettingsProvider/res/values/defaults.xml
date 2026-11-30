@@ -21,4 +21,7 @@
     <!-- No lock and unlock sounds. With the lock screen off, Android still
          played the lock sound at every boot and screen off. -->
     <integer name="def_lockscreen_sounds_enabled">0</integer>
+
+    <!-- No charging sound: the Show has no battery. -->
+    <bool name="def_charging_sounds_enabled">false</bool>
 </resources>

@@ -1,0 +1,60 @@
+PackageInstaller: Post no notification after a device owner's silent install
+
+When the device owner installs or updates an app without asking, Android
+posts "App installed by your admin" or "App updated by your admin" on the
+Alerts from your IT admin channel. That channel is high importance, so the
+notification plays the notification sound.
+
+Kiosk Satellite is the device owner on every Echo and updates itself, so
+the Echo played the notification sound after every Kiosk Satellite update
+(issue #70). Nobody reads the notification on an Echo. Post none after a
+device owner's silent install, update or uninstall.
+
+diff --git a/services/core/java/com/android/server/pm/PackageInstallerService.java b/services/core/java/com/android/server/pm/PackageInstallerService.java
+index de877e2e..8481f53a 100644
+--- a/services/core/java/com/android/server/pm/PackageInstallerService.java
++++ b/services/core/java/com/android/server/pm/PackageInstallerService.java
+@@ -1030,9 +1030,10 @@ public class PackageInstallerService extends IPackageInstaller.Stub implements
+         final boolean canSilentlyInstallPackage =
+                 dpmi != null && dpmi.canSilentlyInstallPackage(callerPackageName, callingUid);
+ 
++        // No "App deleted by your admin" notification after a device owner's
++        // silent uninstall, as after its silent installs (PackageInstallerSession).
+         final PackageDeleteObserverAdapter adapter = new PackageDeleteObserverAdapter(mContext,
+-                statusReceiver, versionedPackage.getPackageName(),
+-                canSilentlyInstallPackage, userId);
++                statusReceiver, versionedPackage.getPackageName(), false, userId);
+         if (mContext.checkCallingOrSelfPermission(android.Manifest.permission.DELETE_PACKAGES)
+                     == PackageManager.PERMISSION_GRANTED) {
+             // Sweet, call straight through!
+diff --git a/services/core/java/com/android/server/pm/PackageInstallerSession.java b/services/core/java/com/android/server/pm/PackageInstallerSession.java
+index 94a13f9e..c2ae5e94 100644
+--- a/services/core/java/com/android/server/pm/PackageInstallerSession.java
++++ b/services/core/java/com/android/server/pm/PackageInstallerSession.java
+@@ -3284,22 +3284,10 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
+     private static void sendOnPackageInstalled(Context context, IntentSender target, int sessionId,
+             boolean showNotification, int userId, String basePackageName, int returnCode,
+             String msg, Bundle extras) {
+-        if (PackageManager.INSTALL_SUCCEEDED == returnCode && showNotification) {
+-            boolean update = (extras != null) && extras.getBoolean(Intent.EXTRA_REPLACING);
+-            Notification notification = PackageInstallerService.buildSuccessNotification(context,
+-                    context.getResources()
+-                            .getString(update ? R.string.package_updated_device_owner :
+-                                    R.string.package_installed_device_owner),
+-                    basePackageName,
+-                    userId);
+-            if (notification != null) {
+-                NotificationManager notificationManager = (NotificationManager)
+-                        context.getSystemService(Context.NOTIFICATION_SERVICE);
+-                notificationManager.notify(basePackageName,
+-                        SystemMessageProto.SystemMessage.NOTE_PACKAGE_STATE,
+-                        notification);
+-            }
+-        }
++        // No "App updated by your admin" notification after a device owner's
++        // silent install. Kiosk Satellite is the device owner and updates
++        // itself, and the notification's high importance channel played the
++        // notification sound after every update. Nobody reads it on an Echo.
+         final Intent fillIn = new Intent();
+         fillIn.putExtra(PackageInstaller.EXTRA_PACKAGE_NAME, basePackageName);
+         fillIn.putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId);

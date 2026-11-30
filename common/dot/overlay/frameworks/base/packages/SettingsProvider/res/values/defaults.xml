@@ -11,4 +11,7 @@
     <!-- Stay awake on power: a sleeping Dot hears nothing, and it is
          always plugged in. -->
     <bool name="def_stay_on_while_plugged_in">true</bool>
+
+    <!-- No charging sound: the Dot has no battery. -->
+    <bool name="def_charging_sounds_enabled">false</bool>
 </resources>

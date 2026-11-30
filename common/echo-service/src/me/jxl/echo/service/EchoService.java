@@ -117,6 +117,8 @@ public class EchoService extends Service {
     // Only settings that were never set, so a change made later stays.
     // Set once the lock sounds were turned off on this settings database.
     private static final String LOCK_SOUNDS_MIGRATED = "echo_lock_sounds_off";
+    // Set once the charging sound was turned off on this settings database.
+    private static final String CHARGING_SOUNDS_MIGRATED = "echo_charging_sounds_off";
 
     static void applyDefaults(Context context) {
         // adb keys never expire: the computer that set the Show up can come
@@ -161,6 +163,15 @@ public class EchoService extends Service {
             Settings.System.putInt(context.getContentResolver(),
                     Settings.System.LOCKSCREEN_SOUNDS_ENABLED, 0);
             Settings.Global.putInt(context.getContentResolver(), LOCK_SOUNDS_MIGRATED, 1);
+        }
+        // No charging sound: the Show has no battery. A fresh install has
+        // the setting from the image's defaults (overlay/). This turns it off
+        // once on a settings database from before them, so turning the sound
+        // back on in Settings stays.
+        if (Settings.Global.getString(context.getContentResolver(), CHARGING_SOUNDS_MIGRATED) == null) {
+            Settings.Secure.putInt(context.getContentResolver(),
+                    Settings.Secure.CHARGING_SOUNDS_ENABLED, 0);
+            Settings.Global.putInt(context.getContentResolver(), CHARGING_SOUNDS_MIGRATED, 1);
         }
         hideTrustNotifications(context);
         nameDevice(context);

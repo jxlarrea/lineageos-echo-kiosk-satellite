@@ -10,11 +10,49 @@ Drop the idle, charging and battery conditions. The job still runs once a
 day at 3 AM. Regular trims tell the eMMC which blocks are free, which
 lets it spread wear and keeps writes fast.
 
+After a pass, schedule the next one for 3 AM tomorrow. Android schedules
+it 10 seconds later while the time is between 3 and 4 AM and counts on
+the idle condition to end that. Without the condition the trim ran every
+10 seconds for the whole hour, about 360 times a night (issue #69).
+
 diff --git a/services/core/java/com/android/server/MountServiceIdler.java b/services/core/java/com/android/server/MountServiceIdler.java
-index 0f4c94bc..cc274e3d 100644
+index 0f4c94bc..a12819f9 100644
 --- a/services/core/java/com/android/server/MountServiceIdler.java
 +++ b/services/core/java/com/android/server/MountServiceIdler.java
-@@ -111,9 +111,10 @@ public class MountServiceIdler extends JobService {
+@@ -49,8 +49,10 @@ public class MountServiceIdler extends JobService {
+                     mStarted = false;
+                 }
+             }
+-            // ... and try again right away or tomorrow
+-            scheduleIdlePass(MountServiceIdler.this);
++            // ... and try again tomorrow. Trying again right away, as a phone
++            // does between 3 and 4 AM until it stops being idle, ran the trim
++            // every 10 seconds for that whole hour on an Echo.
++            scheduleIdlePass(MountServiceIdler.this, true);
+         }
+     };
+ 
+@@ -97,6 +99,10 @@ public class MountServiceIdler extends JobService {
+      * Schedule the idle job that will ping the mount service
+      */
+     public static void scheduleIdlePass(Context context) {
++        scheduleIdlePass(context, false);
++    }
++
++    private static void scheduleIdlePass(Context context, boolean afterPass) {
+         JobScheduler tm = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+ 
+         final long today3AM = offsetFromTodayMidnight(0, 3).getTimeInMillis();
+@@ -104,16 +110,18 @@ public class MountServiceIdler extends JobService {
+         final long tomorrow3AM = offsetFromTodayMidnight(1, 3).getTimeInMillis();
+ 
+         long nextScheduleTime;
+-        if (System.currentTimeMillis() > today3AM && System.currentTimeMillis() < today4AM) {
++        if (!afterPass
++                && System.currentTimeMillis() > today3AM && System.currentTimeMillis() < today4AM) {
+             nextScheduleTime = TimeUnit.SECONDS.toMillis(10);
+         } else {
+             nextScheduleTime = tomorrow3AM - System.currentTimeMillis(); // 3AM tomorrow
          }
  
          JobInfo.Builder builder = new JobInfo.Builder(MOUNT_JOB_ID, sIdleService);

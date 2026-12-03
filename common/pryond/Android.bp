@@ -16,5 +16,6 @@ cc_binary {
         "libcutils",
         "libdl",
         "libjsoncpp",
+        "liblog",
     ],
 }

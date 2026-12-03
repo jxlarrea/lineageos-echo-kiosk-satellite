@@ -65,6 +65,8 @@
 // /data/pryond and the init socket for testing. PRYOND_DEBUG=1 prints every result and Pryon's detection log
 // lines to stderr.
 
+#define LOG_TAG "pryond"
+
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -78,6 +80,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -86,6 +89,7 @@
 #include <vector>
 
 #include <cutils/sockets.h>
+#include <log/log.h>
 #include <json/json.h>
 
 #define PRYON_DIR "/data/pryon"
@@ -439,6 +443,11 @@ static void on_log(int level, const char*, const char* msg) {
         pthread_mutex_unlock(&g_lock);
     } else if (level <= 2) {
         fprintf(stderr, "pryon: %s\n", msg);
+        // To logcat too, since init gives the service no stderr. A stopped
+        // decoder repeats its error on every push, so at most one a second.
+        static time_t last;
+        time_t now = time(NULL);
+        if (now != last) { last = now; ALOGW("pryon: %s", msg); }
     }
 }
 
@@ -521,7 +530,9 @@ static bool load_pryon() {
 }
 
 struct Session {
-    std::vector<std::string> decoders, model_sets;
+    // configs holds each decoder's configuration, to start it again.
+    std::vector<std::string> decoders, model_sets, configs;
+    std::vector<time_t> restarted;
     std::map<std::string, int64_t> properties;
     uint64_t index;
 };
@@ -547,6 +558,8 @@ static void stop(Session& s) {
     for (size_t i = 0; i < s.model_sets.size(); ++i) p_model_delete(s.model_sets[i].c_str());
     s.decoders.clear();
     s.model_sets.clear();
+    s.configs.clear();
+    s.restarted.clear();
     pthread_mutex_lock(&g_lock);
     g_scores.clear();
     pthread_mutex_unlock(&g_lock);
@@ -581,12 +594,40 @@ static void start(Session& s, const std::string& wanted) {
             continue;
         }
         s.decoders.push_back(decoder);
+        s.configs.push_back(config);
+        s.restarted.push_back(0);
         started.push_back(m.name);
     }
     s.index = 0;
     push_properties(s.decoders, s.properties);
     if (started.empty()) error("no model to listen with");
     else send_line("{\"event\":\"started\",\"models\":" + list(started) + "}");
+}
+
+// Pryon stops a decoder that reports too many detections and near misses in a
+// short time ("Defensively restarting Pryon decoder due to too many detection
+// events", 12 in about half a minute). Its worker thread ends and every push
+// after that fails, so that model hears nothing more while the others carry
+// on. Music does it: with playback on, Pryon reports near misses from lower
+// thresholds. Pryon leaves the restart to its caller, so start the decoder
+// again on the model that is still loaded. At most once every 2 seconds, in
+// case a decoder fails for a reason a restart does not cure.
+static void restart_decoder(Session& s, size_t i, int rc) {
+    time_t now = time(NULL);
+    if (now - s.restarted[i] < 2) return;
+    s.restarted[i] = now;
+    const std::string& decoder = s.decoders[i];
+    ALOGW("%s stopped taking audio (%d), starting it again", decoder.c_str(), rc);
+    p_decoder_delete(decoder.c_str());
+    PryonFormat format;
+    p_format_default(&format);
+    // Decoder ids are "ks-<model>" and model sets "ks-set-<model>".
+    std::string set = "ks-set-" + decoder.substr(3);
+    if (p_decoder_new(decoder.c_str(), set.c_str(), "pryon", format, s.configs[i].c_str())) {
+        ALOGE("cannot start %s again", decoder.c_str());
+        return;
+    }
+    push_properties(std::vector<std::string>(1, decoder), s.properties);
 }
 
 static bool read_all(int fd, void* buf, size_t len) {
@@ -678,8 +719,10 @@ static void* serve(void* arg) {
         case 'A': {
             uint32_t samples = payload.size() / 2;
             if (!samples) break;
-            for (size_t i = 0; i < s.decoders.size(); ++i)
-                p_push(s.decoders[i].c_str(), s.index, (const int16_t*)&payload[0], samples);
+            for (size_t i = 0; i < s.decoders.size(); ++i) {
+                int rc = p_push(s.decoders[i].c_str(), s.index, (const int16_t*)&payload[0], samples);
+                if (rc) restart_decoder(s, i, rc);
+            }
             s.index += samples;
             break;
         }

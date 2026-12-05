@@ -2,6 +2,12 @@
 
 All notable changes to the Echo Dot (2nd gen) (`biscuit`) image are documented here. The [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md) and [Echo Show 8 (1st gen)](CHANGELOG-crown.md) have their own.
 
+## 2026.12.2 - 2026-12-05
+
+### Fixed
+- **The Dot no longer restarts with a kernel panic in the SPI driver** ([#78](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/78)). The microphones reach Android over SPI at about 290 interrupts a second. When a transfer timed out and its interrupt arrived late, the kernel's SPI driver read a message that was already gone and the Dot restarted with the boot reason `kernel_panic`. It was reported on an Echo Show 8 (1st gen), which uses the same driver. The driver now ignores an interrupt that no transfer waits for and cleans up after a timed out transfer.
+- **The microphones keep working after a failed SPI transfer.** The audio driver stopped reading the microphones at the first failed transfer and only started again when the stream was reopened. It now tries again and loses only that one frame.
+
 ## 2026.12.1 - 2026-12-03
 
 ### Fixed

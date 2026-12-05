@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jxlarrea <jx@jxl.me>
+Date: Sat, 5 Dec 2026 11:15:29 -0500
+Subject: [PATCH] spi: mediatek: Ignore an interrupt that no transfer waits for
+
+mtk_spi_interrupt() read master->cur_msg->spi, and cur_msg is NULL once
+a message is gone. On the Echos with the microphone FPGA that panics the
+device every few days: the microphones arrive over this bus at about 290
+interrupts a second, a transfer times out and its interrupt arrives
+after the message was finalized:
+
+  mtk_spi_interrupt+0x5c/0x218
+  Kernel panic - not syncing: Fatal exception in interrupt
+
+Upstream fixed the dereference in f83a96e5f033 ("spi: mediatek: Avoid
+NULL pointer crash in interrupt") by passing NULL to can_dma(), which
+never used the argument. That part is taken as it is.
+
+It is not enough here. The handler then goes on with mdata->cur_transfer
+of the timed out transfer, and the audio driver keeps its transfer on
+the stack, so a late interrupt would read and write a dead stack frame.
+
+So forget the transfer when it ends: the handler clears cur_transfer
+before it completes a transfer, and the new handle_err() clears it after
+a timeout, waits for a handler that still has it and resets the
+controller. The handler returns early when cur_transfer is NULL.
+
+Reported-by: Colchoens (issue #78)
+---
+ drivers/spi/spi-mt65xx.c | 39 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/spi/spi-mt65xx.c b/drivers/spi/spi-mt65xx.c
+index bd08bc4..35f6dd2 100644
+--- a/drivers/spi/spi-mt65xx.c
++++ b/drivers/spi/spi-mt65xx.c
+@@ -115,6 +115,7 @@ struct mtk_spi {
+ 	u32 *pad_sel;
+ 	struct clk *parent_clk, *sel_clk, *spi_clk, *dcm_sel_clk;
+ 	struct spi_transfer *cur_transfer;
++	int irq;
+ 	u32 xfer_len;
+ 	struct scatterlist *tx_sgl, *rx_sgl;
+ 	u32 tx_sgl_len, rx_sgl_len;
+@@ -306,6 +307,29 @@ static int mtk_spi_prepare_hardware(struct spi_master *master)
+ }
+ #endif
+ 
++/*
++ * A transfer that timed out leaves its interrupt behind, and the interrupt
++ * can still arrive once the message is gone. Its transfer often lives on
++ * the caller's stack, so the handler must not find it any more: forget the
++ * transfer, wait for a handler that already has it and stop the controller.
++ */
++static void mtk_spi_handle_err(struct spi_master *master,
++			       struct spi_message *msg)
++{
++	u32 cmd;
++	struct mtk_spi *mdata = spi_master_get_devdata(master);
++
++	mdata->cur_transfer = NULL;
++	synchronize_irq(mdata->irq);
++
++	cmd = readl(mdata->base + SPI_CMD_REG);
++	cmd &= ~(SPI_CMD_TX_DMA | SPI_CMD_RX_DMA);
++	writel(cmd, mdata->base + SPI_CMD_REG);
++
++	mdata->state = MTK_SPI_IDLE;
++	mtk_spi_reset(mdata);
++}
++
+ static void mtk_spi_set_cs(struct spi_device *spi, bool enable)
+ {
+ 	u32 reg_val;
+@@ -609,12 +633,21 @@ static irqreturn_t mtk_spi_interrupt(int irq, void *dev_id)
+ 	struct spi_transfer *trans = mdata->cur_transfer;
+ 
+ 	reg_val = readl(mdata->base + SPI_STATUS0_REG);
++
++	/*
++	 * No transfer waits for this interrupt: it timed out and
++	 * mtk_spi_handle_err() gave up on it, or the controller raised one
++	 * interrupt too many. Reading the status cleared it.
++	 */
++	if (!trans)
++		return IRQ_HANDLED;
++
+ 	if (reg_val & MTK_SPI_PAUSE_INT_STATUS)
+ 		mdata->state = MTK_SPI_PAUSED;
+ 	else
+ 		mdata->state = MTK_SPI_IDLE;
+ 
+-	if (!master->can_dma(master, master->cur_msg->spi, trans)) {
++	if (!master->can_dma(master, NULL, trans)) {
+ 		if (trans->rx_buf) {
+ 			cnt = mdata->xfer_len / 4;
+ 			ioread32_rep(mdata->base + SPI_RX_DATA_REG,
+@@ -626,6 +659,7 @@ static irqreturn_t mtk_spi_interrupt(int irq, void *dev_id)
+ 					&reg_val, remainder);
+ 			}
+ 		}
++		mdata->cur_transfer = NULL;
+ 		spi_finalize_current_transfer(master);
+ 		return IRQ_HANDLED;
+ 	}
+@@ -657,6 +691,7 @@ static irqreturn_t mtk_spi_interrupt(int irq, void *dev_id)
+ 		cmd &= ~SPI_CMD_RX_DMA;
+ 		writel(cmd, mdata->base + SPI_CMD_REG);
+ 
++		mdata->cur_transfer = NULL;
+ 		spi_finalize_current_transfer(master);
+ 		return IRQ_HANDLED;
+ 	}
+@@ -699,6 +734,7 @@ static int mtk_spi_probe(struct platform_device *pdev)
+ #endif
+ 	master->prepare_message = mtk_spi_prepare_message;
+ 	master->transfer_one = mtk_spi_transfer_one;
++	master->handle_err = mtk_spi_handle_err;
+ 	master->can_dma = mtk_spi_can_dma;
+ 	master->setup = mtk_spi_setup;
+ 
+@@ -770,6 +806,7 @@ static int mtk_spi_probe(struct platform_device *pdev)
+ 	if (!pdev->dev.dma_mask)
+ 		pdev->dev.dma_mask = &pdev->dev.coherent_dma_mask;
+ 
++	mdata->irq = irq;
+ 	ret = devm_request_irq(&pdev->dev, irq, mtk_spi_interrupt,
+ 			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), master);
+ 	if (ret) {

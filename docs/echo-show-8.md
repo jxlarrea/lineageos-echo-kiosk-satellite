@@ -284,6 +284,13 @@ Bluetooth stays off across reboots. `bt on` keeps the Show set up as it was and 
   adb shell settings put global private_dns_mode opportunistic
   ```
 
+- **`.local` names.** A name that ends in `.local`, such as `homeassistant.local`, resolves over mDNS, so Kiosk Satellite can use `http://homeassistant.local:8123` as the Home Assistant address without a DNS record for it ([#79](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/79)). Android 11 has no such lookup of its own, so the image carries the one Android 13 added. Android asks the devices on the local network for the name and waits up to 2 seconds for an answer. If none comes, the lookup goes to your DNS servers as before, so a `.local` name that only your DNS server knows still resolves, 2 seconds later. Android does not ask over a VPN. To turn the mDNS lookup off, run the first command and restart the Show. The second command turns it back on, also after a restart:
+
+  ```sh
+  adb shell device_config put netd_native mdns_resolution 0
+  adb shell device_config put netd_native mdns_resolution 1
+  ```
+
 - **adb works over Wi-Fi** on port 5555, as on R0rt1z2's image. A computer still has to be allowed on the Show's screen once before it can connect. To turn it off, run the first command. The second turns it back on:
 
   ```sh

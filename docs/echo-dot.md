@@ -281,6 +281,16 @@ Bluetooth stays off across reboots. `bt on` keeps the Dot set up as it was and d
   ```
 
 - **5 GHz.** The image connects to networks on every 5 GHz channel the US allows, the DFS channels 52 to 144 included, since a Dot has no SIM to learn its country from. It uses the 20 MHz primary channel of a wider network.
+- **Wi-Fi country.** The Dot follows the Wi-Fi rules of the US unless you set another country. Those rules end at 2.4 GHz channel 11, so the Dot does not find a network on channel 12 or 13, which routers outside North America may use ([#80](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/80)). If your network is on one of them, run the first command with your country's two-letter code. The second command shows the country and the third goes back to the US:
+
+  ```sh
+  adb shell biscuit_service wifi country DE
+  adb shell biscuit_service wifi country
+  adb shell biscuit_service wifi country default
+  ```
+
+  If Wi-Fi is connected, the country takes effect after a restart. If it is not, Android uses it at once for the next scan. The country stays through restarts and updates. It also decides the 5 GHz channels. Most of Europe has no channels 149 to 165, for example, so a Dot set to `DE` no longer finds a network there. While the Dot is connected to an access point that announces a country of its own, the kernel follows that one.
+
 - **WPA2/WPA3.** The image connects to a network in WPA2/WPA3 transition mode with WPA2. Its Wi-Fi cannot do WPA3, so it cannot join a network that only offers WPA3. Use WPA2 or WPA2/WPA3 for the Dot's network.
 - **Protected management frames.** The Dot's Wi-Fi cannot do protected management frames (PMF, 802.11w), so it cannot join a network that requires them. Set PMF to optional or off for the Dot's network. Most routers keep it optional in WPA2/WPA3 transition mode.
 - **Private DNS.** Android keeps its Private DNS setting on Automatic, as LineageOS 18.1 ships it. In this mode Android sends DNS lookups over TLS to any DNS server on the network that supports it and stops using the others. If your router hands out a public DNS server such as 8.8.8.8 next to your local one, every lookup goes to the public server. A name your local DNS server points to a local address, such as your Home Assistant address, then resolves to its public address instead. If a login page or a proxy sits in front of that public address, Kiosk Satellite cannot reach Home Assistant through it and voice answers do not play ([#63](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/63)). To see which servers Android picked, run:
@@ -294,6 +304,13 @@ Bluetooth stays off across reboots. `bt on` keeps the Dot set up as it was and d
   ```sh
   adb shell settings put global private_dns_mode off
   adb shell settings put global private_dns_mode opportunistic
+  ```
+
+- **`.local` names.** A name that ends in `.local`, such as `homeassistant.local`, resolves over mDNS, so Kiosk Satellite can use `http://homeassistant.local:8123` as the Home Assistant address without a DNS record for it ([#79](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/79)). Android 11 has no such lookup of its own, so the image carries the one Android 13 added. Android asks the devices on the local network for the name and waits up to 2 seconds for an answer. If none comes, the lookup goes to your DNS servers as before, so a `.local` name that only your DNS server knows still resolves, 2 seconds later. Android does not ask over a VPN. To turn the mDNS lookup off, run the first command and restart the Dot. The second command turns it back on, also after a restart:
+
+  ```sh
+  adb shell device_config put netd_native mdns_resolution 0
+  adb shell device_config put netd_native mdns_resolution 1
   ```
 
 - **adb works over Wi-Fi** on port 5555 without a password, so a Dot without a screen can always be reached. Anyone on your network can control the Dot this way, so keep it on a network you trust.

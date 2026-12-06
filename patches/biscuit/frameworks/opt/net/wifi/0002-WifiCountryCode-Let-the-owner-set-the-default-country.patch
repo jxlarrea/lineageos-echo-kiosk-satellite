@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jxlarrea <jx@jxl.me>
+Date: Sun, 6 Dec 2026 00:26:46 -0500
+Subject: [PATCH] WifiCountryCode: Let the owner set the default country
+
+A device without a SIM has one source for its Wi-Fi country, the
+ro.boot.wificountrycode property of its image, and Android 11 dropped
+the wifi_country_code setting that Android 10 still kept. An Echo Dot
+comes with US, so it never sees a 2.4 GHz network on channel 12 or 13,
+and nothing short of editing build.prop changes that.
+
+Read the default from the global setting wifi_country_code again and
+fall back to the property when the setting is empty or not a two-letter
+code. An observer takes a change at once while Wi-Fi is not connected.
+While it is connected, the new code is set when the connection ends, as
+for any other change of the country.
+
+  adb shell settings put global wifi_country_code DE
+  adb shell settings delete global wifi_country_code
+
+A country from a SIM still comes first.
+---
+ .../android/server/wifi/WifiCountryCode.java  | 55 ++++++++++++++++++-
+ 1 file changed, 52 insertions(+), 3 deletions(-)
+
+diff --git a/service/java/com/android/server/wifi/WifiCountryCode.java b/service/java/com/android/server/wifi/WifiCountryCode.java
+index 3d05571..eae20cb 100644
+--- a/service/java/com/android/server/wifi/WifiCountryCode.java
++++ b/service/java/com/android/server/wifi/WifiCountryCode.java
+@@ -20,7 +20,9 @@ import android.content.BroadcastReceiver;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.IntentFilter;
++import android.database.ContentObserver;
+ import android.os.Handler;
++import android.provider.Settings;
+ import android.telephony.TelephonyManager;
+ import android.text.TextUtils;
+ import android.util.Log;
+@@ -49,6 +51,14 @@ public class WifiCountryCode {
+     private boolean mReady = false;
+     private static final SimpleDateFormat FORMATTER = new SimpleDateFormat("MM-dd HH:mm:ss.SSS");
+ 
++    /**
++     * The country a device without a SIM runs with, set by its owner. Android 10 kept the
++     * country code under this name. Now it replaces the default the image comes with:
++     * <pre>adb shell settings put global wifi_country_code DE</pre>
++     */
++    private static final String COUNTRY_CODE_SETTING = "wifi_country_code";
++
++    private final String mOemDefaultCountryCode;
+     private String mDefaultCountryCode = null;
+     private String mTelephonyCountryCode = null;
+     private String mDriverCountryCode = null;
+@@ -66,9 +76,17 @@ public class WifiCountryCode {
+         mTelephonyManager = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
+         mWifiNative = wifiNative;
+ 
+-        if (!TextUtils.isEmpty(oemDefaultCountryCode)) {
+-            mDefaultCountryCode = oemDefaultCountryCode.toUpperCase(Locale.US);
+-        }
++        mOemDefaultCountryCode = TextUtils.isEmpty(oemDefaultCountryCode)
++                ? null : oemDefaultCountryCode.toUpperCase(Locale.US);
++        loadDefaultCountryCode();
++        context.getContentResolver().registerContentObserver(
++                Settings.Global.getUriFor(COUNTRY_CODE_SETTING), false,
++                new ContentObserver(handler) {
++                    @Override
++                    public void onChange(boolean selfChange) {
++                        onCountryCodeSettingChanged();
++                    }
++                });
+         context.registerReceiver(new BroadcastReceiver() {
+             @Override
+             public void onReceive(Context context, Intent intent) {
+@@ -80,6 +98,37 @@ public class WifiCountryCode {
+         Log.d(TAG, "mDefaultCountryCode " + mDefaultCountryCode);
+     }
+ 
++    /**
++     * Takes the default country code from the owner's setting, or from the image when the
++     * setting is empty or not a two-letter code.
++     */
++    private void loadDefaultCountryCode() {
++        String setting = null;
++        try {
++            setting = Settings.Global.getString(mContext.getContentResolver(),
++                    COUNTRY_CODE_SETTING);
++        } catch (RuntimeException e) {
++            Log.e(TAG, "Cannot read " + COUNTRY_CODE_SETTING, e);
++        }
++        if (setting != null && setting.matches("[A-Za-z]{2}")) {
++            mDefaultCountryCode = setting.toUpperCase(Locale.US);
++        } else {
++            mDefaultCountryCode = mOemDefaultCountryCode;
++        }
++    }
++
++    private synchronized void onCountryCodeSettingChanged() {
++        loadDefaultCountryCode();
++        Log.d(TAG, "mDefaultCountryCode " + mDefaultCountryCode);
++        // The driver only takes a country code while Wi-Fi is not connected. Otherwise the
++        // new one is set when the connection ends.
++        if (mReady) {
++            updateCountryCode();
++        } else {
++            Log.d(TAG, "skip update supplicant not ready yet");
++        }
++    }
++
+     /**
+      * Enable verbose logging for WifiCountryCode.
+      */

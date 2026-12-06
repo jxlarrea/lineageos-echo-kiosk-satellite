@@ -43,6 +43,10 @@ WiFi:
   wifi on                    enable WiFi and reconnect saved network
   wifi connect <ssid> [psk]  save/connect WPA-PSK or open network
   wifi off                   disable WiFi
+  wifi country [<code>|default]
+                             the country whose WiFi rules apply, such as DE.
+                             It decides which channels WiFi may use. Echo Dot
+                             (2nd gen) only
 
 adb:
   adb root                   whether adb root is allowed
@@ -170,6 +174,45 @@ case "$1" in
                 ;;
             off|disable|stop)
                 start "$PKG.WIFI_OFF"
+                ;;
+            country)
+                # Only the Echo Dot (2nd gen)'s WiFi driver takes a country
+                # from Android. The 3rd gen's library for wpa_supplicant sends
+                # it in a form its driver does not read, so that driver stays
+                # on the worldwide rules, which have channels 12 and 13.
+                if [ "$(getprop ro.product.device)" != biscuit ]; then
+                    echo "This Dot's WiFi follows the worldwide rules, which include 2.4 GHz channels 12 and 13. It takes no country."
+                    [ -z "${3:-}" ]
+                    exit
+                fi
+                # Android's WiFi service reads this setting as its default
+                # country (the WifiCountryCode patch) and takes a change while
+                # WiFi is not connected, or when the connection ends.
+                case "${3:-}" in
+                    '')
+                        ;;
+                    default|DEFAULT)
+                        settings delete global wifi_country_code >/dev/null
+                        ;;
+                    [A-Za-z][A-Za-z])
+                        settings put global wifi_country_code "$(printf %s "$3" | tr a-z A-Z)"
+                        ;;
+                    *)
+                        echo "expected a two-letter country code such as DE or default, not '$3'" >&2
+                        exit 2
+                        ;;
+                esac
+                country=$(settings get global wifi_country_code)
+                case "$country" in
+                    [A-Za-z][A-Za-z])
+                        echo "WiFi country: $country"
+                        ;;
+                    *)
+                        echo "WiFi country: $(getprop ro.boot.wificountrycode), the image's default"
+                        ;;
+                esac
+                [ -n "${3:-}" ] && echo "If WiFi is connected, it takes effect after a restart"
+                exit 0
                 ;;
         esac
         ;;

@@ -202,6 +202,10 @@ case "$1" in
                         exit 2
                         ;;
                 esac
+                # Android writes a changed setting to disk about a quarter of a
+                # second later, and adb reboot does not wait for it. Without
+                # this wait, a restart right after the command loses the change.
+                [ -n "${3:-}" ] && sleep 2
                 country=$(settings get global wifi_country_code)
                 case "$country" in
                     [A-Za-z][A-Za-z])

@@ -42,6 +42,7 @@ public class EchoService extends Service {
         public void onReceive(Context context, Intent intent) {
             context.startService(new Intent(context, EchoService.class));
             WifiBandCheck.start(context.getApplicationContext());
+            BluetoothAudio.get(context).keepAvrcpOn();
         }
     }
 

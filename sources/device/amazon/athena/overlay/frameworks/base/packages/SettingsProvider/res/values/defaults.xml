@@ -4,6 +4,11 @@
     SPDX-License-Identifier: Apache-2.0
 -->
 <resources>
-    <!-- Bluetooth starts as a speaker (A2DP sink), not as a source. -->
-    <string name="def_bluetooth_disabled_profiles" translatable="false">8196</string>
+    <!-- Bluetooth starts as a speaker (A2DP sink), not as a source: only
+         A2DP (bit 2) is left out, the value EchoService's speaker role
+         writes. AVRCP (bit 13) has to stay on. This Show runs the stack's
+         new AVRCP profile, which is opened with every A2DP connection, and
+         the Bluetooth process stops when its service is missing (issue #82).
+         The other Echo Shows leave AVRCP out and turn the new profile off. -->
+    <string name="def_bluetooth_disabled_profiles" translatable="false">4</string>
 </resources>

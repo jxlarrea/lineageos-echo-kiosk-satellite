@@ -19,6 +19,7 @@ import android.content.IntentFilter;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -73,6 +74,48 @@ final class BluetoothAudio {
     static synchronized BluetoothAudio get(Context context) {
         if (sInstance == null) sInstance = new BluetoothAudio(context);
         return sInstance;
+    }
+
+    /**
+     * Turns AVRCP back on where the Bluetooth process stops without it. The
+     * stack's new AVRCP profile is opened with every A2DP connection and
+     * aborts when its service is missing. The Echo Show 8 (2nd gen) runs that
+     * profile, and its image left AVRCP out by default before release
+     * 2026.12.3, so a Show set up on an older release stopped Bluetooth as
+     * soon as a phone played to it (issue #82). The other Echo Shows turn the new
+     * profile off (persist.bluetooth.enablenewavrcp) and are left alone.
+     */
+    void keepAvrcpOn() {
+        if (!SystemProperties.getBoolean("persist.bluetooth.enablenewavrcp", true)) return;
+        ContentResolver resolver = mContext.getContentResolver();
+        long disabled = Settings.Global.getLong(resolver, Settings.Global.BLUETOOTH_DISABLED_PROFILES, 0);
+        long avrcp = 1L << BluetoothProfile.AVRCP;
+        if ((disabled & avrcp) == 0) return;
+        Settings.Global.putLong(resolver, Settings.Global.BLUETOOTH_DISABLED_PROFILES, disabled & ~avrcp);
+        Log.i(TAG, "AVRCP is on again: Bluetooth stopped without it when a phone played to the Show");
+        final BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) return;
+        new Thread(() -> {
+            // Bluetooth reads the profiles when it starts. Let a start or
+            // stop that is under way finish, then restart it if it is on.
+            // getLeState() and not getState(), which calls Bluetooth off
+            // while it is still starting.
+            for (int i = 0; i < 120; i++) {
+                int state = adapter.getLeState();
+                if (state == BluetoothAdapter.STATE_ON || state == BluetoothAdapter.STATE_OFF
+                        || state == BluetoothAdapter.STATE_BLE_ON) {
+                    break;
+                }
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            if (adapter.getLeState() != BluetoothAdapter.STATE_ON) return;
+            adapter.disable();
+            if (waitFor(adapter, BluetoothAdapter.STATE_OFF)) adapter.enable();
+        }, "EchoBtAvrcp").start();
     }
 
     /** Whether Bluetooth plays to headphones and speakers instead of taking audio from phones. */

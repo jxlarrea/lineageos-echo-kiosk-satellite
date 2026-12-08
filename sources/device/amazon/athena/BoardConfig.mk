@@ -31,6 +31,10 @@ BOARD_KERNEL_IMAGE_NAME := Image.gz-dtb
 # for its 32-bit kernel.
 NEED_KERNEL_MODULE_SYSTEM := true
 
+# Bluetooth: the stack's build settings, with the A2DP sink that lets phones
+# play to the Show.
+BOARD_BLUETOOTH_BDROID_BUILDCFG_INCLUDE_DIR := $(DEVICE_PATH)/bluetooth
+
 # The layer's board settings, which name the kernel after the image and its
 # release.
 include vendor/kiosk-satellite/config/BoardConfig.mk

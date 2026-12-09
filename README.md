@@ -68,3 +68,9 @@ Thank you to everyone who supports my work through [Buy Me a Coffee](https://buy
 - [bboe](https://github.com/bboe) for [firebreak](https://github.com/bboe/firebreak).
 
 [Credits](docs/credits.md) records what each one's work brought to this repository.
+
+## License
+
+This repository's own code and docs are licensed under the [Apache License 2.0](LICENSE). A patch in `patches/` stays under the license of the project it changes, such as GPL-2.0 for the kernel patches. Amazon's firmware that some patches carry remains Amazon's.
+
+[Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite), the application the images run, is not part of this repository and has its own license, [CC BY-NC-ND 4.0](https://github.com/jxlarrea/kiosk-satellite/blob/main/LICENSE). The images download its official release during setup.

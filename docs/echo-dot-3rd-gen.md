@@ -238,7 +238,14 @@ Plug a speaker or an amplifier into the Dot's jack and the image plays through i
   adb shell device_config put netd_native mdns_resolution 1
   ```
 
-- **adb works over Wi-Fi** on port 5555 without a password, so a Dot without a screen can always be reached. Anyone on your network can control the Dot this way, so keep it on a network you trust.
+- **adb works over Wi-Fi** on port 5555 without a password, so a Dot without a screen can always be reached. Anyone on your network can control the Dot this way, so keep it on a network you trust. Once the Dot is set up, you can turn adb over Wi-Fi off and keep adb on USB. Check that `adb devices` lists the Dot over the USB cable from the unlock first, since USB is then the only way to turn it back on. The first command turns it off and the second turns it back on:
+
+  ```sh
+  adb shell biscuit_service adb wifi off
+  adb shell biscuit_service adb wifi on
+  ```
+
+  The setting stays across restarts and updates. `biscuit_service adb` shows whether adb is on over USB and Wi-Fi.
 
 ### Kiosk Satellite installer
 
@@ -264,6 +271,8 @@ adb shell biscuit_service mute on|off|toggle
 adb shell biscuit_service mute timeout '<seconds>'|off
 adb shell biscuit_service countdown set '<remaining-ms>' '<total-ms>'
 adb shell biscuit_service countdown clear
+adb shell biscuit_service adb
+adb shell biscuit_service adb wifi on|off
 adb shell biscuit_service status
 ```
 

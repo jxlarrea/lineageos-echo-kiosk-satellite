@@ -313,7 +313,14 @@ Bluetooth stays off across reboots. `bt on` keeps the Dot set up as it was and d
   adb shell device_config put netd_native mdns_resolution 1
   ```
 
-- **adb works over Wi-Fi** on port 5555 without a password, so a Dot without a screen can always be reached. Anyone on your network can control the Dot this way, so keep it on a network you trust.
+- **adb works over Wi-Fi** on port 5555 without a password, so a Dot without a screen can always be reached. Anyone on your network can control the Dot this way, so keep it on a network you trust. Once the Dot is set up, you can turn adb over Wi-Fi off and keep adb on USB. Check that `adb devices` lists the Dot over its micro USB port first, since USB is then the only way to turn it back on. The first command turns it off and the second turns it back on:
+
+  ```sh
+  adb shell biscuit_service adb wifi off
+  adb shell biscuit_service adb wifi on
+  ```
+
+  The setting stays across restarts and updates. `biscuit_service adb` shows whether adb is on over USB and Wi-Fi.
 - **adb root is off,** as LineageOS 18.1 ships it. Nothing in this guide needs it: `biscuit_service` and the other commands run from a normal `adb shell`. To use `adb root`, allow it first. LineageOS keeps this switch in Developer options, which the Dot has no screen for, so `biscuit_service` sets it:
 
   ```sh
@@ -378,6 +385,8 @@ adb shell biscuit_service mic mute|unmute|toggle
 adb shell biscuit_service mute timeout '<seconds>'|off
 adb shell biscuit_service countdown set '<remaining-ms>' '<total-ms>'
 adb shell biscuit_service countdown clear
+adb shell biscuit_service adb
+adb shell biscuit_service adb wifi on|off
 adb shell biscuit_service adb root on|off
 adb shell biscuit_service status
 ```

@@ -49,6 +49,9 @@ WiFi:
                              (2nd gen) only
 
 adb:
+  adb [status]               USB, Wi-Fi and root
+  adb wifi on|off            adb over Wi-Fi on port 5555, restarts adb. USB
+                             adb stays on
   adb root                   whether adb root is allowed
   adb root on|off            allow adb root (LineageOS's Rooted debugging),
                              then run adb root from the computer
@@ -222,6 +225,30 @@ case "$1" in
         ;;
     adb)
         case "$2 $3" in
+            " "|"status ")
+                [ "$(settings get global adb_enabled)" = 1 ] && usb=on || usb=off
+                port=$(getprop service.adb.tcp.port)
+                [ "${port:-0}" -gt 0 ] 2>/dev/null && wifi="on, port $port" || wifi=off
+                root=$(am broadcast -a "$PKG.ADB_ROOT" -n "$PKG/.AdbRootReceiver" |
+                    sed -n 's/^Broadcast completed: .*data="adb root \(.*\)"$/\1/p')
+                echo "USB $usb, Wi-Fi $wifi, root $root"
+                exit 0
+                ;;
+            "wifi on"|"wifi off")
+                # init (init.kiosk-satellite.biscuit.rc) sets the port and
+                # restarts adbd, which drops every adb connection, this one
+                # too. So the reply goes out first.
+                if [ "$3" = on ]; then
+                    echo "adb over Wi-Fi on, port 5555. adb restarts, so reconnect."
+                    value=1
+                else
+                    echo "adb over Wi-Fi off, USB only. adb restarts, so reconnect over USB."
+                    value=0
+                fi
+                sleep 1
+                setprop persist.biscuit.adb_wifi "$value"
+                exit 0
+                ;;
             "root on"|"root off")
                 [ "$3" = on ] && enabled=true || enabled=false
                 out=$(am broadcast -a "$PKG.ADB_ROOT" -n "$PKG/.AdbRootReceiver" --ez enabled "$enabled")

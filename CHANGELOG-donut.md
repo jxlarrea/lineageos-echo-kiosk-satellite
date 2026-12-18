@@ -2,7 +2,7 @@
 
 All notable changes to the Echo Dot (3rd gen) (`donut`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
-## Unreleased
+## 2026.12.3 - 2026-12-17
 
 ### Added
 - **adb over Wi-Fi can be turned off** ([#97](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/97)). Each boot opened adb on port 5555 with no way to close it. `biscuit_service adb wifi off` closes it and keeps adb on USB. `biscuit_service adb wifi on` opens it again. The setting stays across restarts and updates. `biscuit_service adb` shows whether adb is on over USB and Wi-Fi and whether adb root is allowed.

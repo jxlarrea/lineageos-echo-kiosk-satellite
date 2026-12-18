@@ -63,6 +63,11 @@ public final class Commands extends BroadcastReceiver {
     private static final String KS_PACKAGE = "me.jxl.kiosk_satellite";
     private static final String ADB_WIFI_PROPERTY = "persist.echo.adb_wifi";
     private static final int ADB_WIFI_PORT = 5555;
+    // The microphone the capture shim (audio/amznaec) puts in channel 0, and
+    // how many the Show's stream has. Only the Shows with the shim set
+    // ro.echo.mics.
+    private static final String MIC_PROPERTY = "persist.echo.mic";
+    private static final String MICS_PROPERTY = "ro.echo.mics";
     // Android's default for adb keys: they expire after 7 days unused.
     private static final long ADB_KEY_DEFAULT_MS = 7L * 24 * 60 * 60 * 1000;
     private static final int PAIRING_SECONDS = 300;
@@ -149,6 +154,7 @@ public final class Commands extends BroadcastReceiver {
             case "adb": return adb(context, rest);
             case "lockscreen": return lockscreen(context, rest);
             case "privacy": return privacy(rest);
+            case "mic": return mic(rest);
             case "button": return button(context, rest);
             case "locale": return locale(rest);
             case "screen": return screen(context, rest);
@@ -187,6 +193,7 @@ public final class Commands extends BroadcastReceiver {
         out.append("Locale: ").append(currentLocales()).append('\n');
         out.append("Lock screen: ").append(lockscreenStatus(context)).append('\n');
         out.append("Privacy: ").append(privacyStatus()).append('\n');
+        out.append("Microphone: ").append(micStatus()).append('\n');
         out.append("Button: ").append(buttonStatus(context)).append('\n');
         out.append("Screen: ").append(screenStatus(context)).append('\n');
         out.append("Kiosk Satellite: ").append(kioskSatelliteStatus(context)).append('\n');
@@ -582,6 +589,37 @@ public final class Commands extends BroadcastReceiver {
         int user = ActivityManager.getCurrentUser();
         if (lock.isSecure(user)) return "on, with a PIN, pattern or password";
         return lock.isLockScreenDisabled(user) ? "off" : "on, swipe to unlock";
+    }
+
+    // The microphone Kiosk Satellite hears
+
+    // Amazon's audio HAL keeps channel 0 of the microphone stream. The
+    // capture shim swaps the chosen microphone into it, still raw, and
+    // picks up a change within a second, so nothing has to restart.
+    private static String mic(String[] args) throws UsageException {
+        int mics = SystemProperties.getInt(MICS_PROPERTY, 0);
+        String value = arg(args, 0);
+        if (value.isEmpty() || value.equals("status")) return micStatus();
+        if (mics < 2) return micStatus();
+        int mic;
+        try {
+            mic = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new UsageException("usage: mic [status|0-" + (mics - 1) + "]");
+        }
+        if (mic < 0 || mic >= mics) {
+            throw new UsageException("this Show has microphones 0 to " + (mics - 1) + ", not " + mic);
+        }
+        SystemProperties.set(MIC_PROPERTY, Integer.toString(mic));
+        return micStatus();
+    }
+
+    private static String micStatus() {
+        int mics = SystemProperties.getInt(MICS_PROPERTY, 0);
+        if (mics < 2) return "this Show has no microphone to pick";
+        int mic = SystemProperties.getInt(MIC_PROPERTY, 0);
+        if (mic < 0 || mic >= mics) mic = 0;
+        return "microphone " + mic + " of 0 to " + (mics - 1) + (mic == 0 ? ", the default" : "");
     }
 
     // Privacy and the button

@@ -46,7 +46,7 @@ adb:
   adb root on|off                allow adb root (LineageOS's Rooted debugging)
   adb keys expire on|off         whether allowed computers expire after 7 days
 
-Lock screen, privacy, language and screen:
+Lock screen, privacy, microphone, language and screen:
   lockscreen [status]|on|off     the swipe lock screen
   privacy [status]               whether privacy is on. The privacy chip turns it
                                  on and off on a short press on the Echo Show 5
@@ -54,6 +54,8 @@ Lock screen, privacy, language and screen:
   privacy on                     turn privacy on. Only the button turns it off
   privacy timeout [<s>|off]      turn privacy back on once the microphones have
                                  been on for this many seconds
+  mic [status]|<n>               the microphone Kiosk Satellite hears, 0 by
+                                 default. echo_mic_test shows each one's level
   button [status]                what the button does
   button screen|press|menu       screen: holding it 3 s turns the screen on and off
                                  (the Echo Show 5's default). press: a short press

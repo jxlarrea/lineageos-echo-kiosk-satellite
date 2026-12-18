@@ -2,6 +2,11 @@
 
 All notable changes to the Echo Show 8 (1st gen) (`crown`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md) and [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md) have their own.
 
+## Unreleased
+
+### Added
+- **Kiosk Satellite can hear another microphone** ([#98](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/98)). Kiosk Satellite always heard microphone 0, so a Show with a weak or broken microphone 0 heard poorly. `echo_service mic 1` switches it to microphone 1. `echo_service mic` shows which one it hears. The Show has microphones 0 to 3. The audio stays raw, only the microphone changes. The switch applies within a second without a restart and stays across restarts and updates.
+
 ## 2026.12.3 - 2026-12-06
 
 ### Added

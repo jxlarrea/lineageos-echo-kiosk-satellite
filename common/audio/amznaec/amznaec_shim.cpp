@@ -104,11 +104,22 @@
  *   persist.vendor.amznaec.dump       ""  debug: path prefix; the frames entering the
  *                                         processing go to <prefix>.in.raw and the
  *                                         frames returned to the blob to <prefix>.out.raw.
- *                                         With processing off, both get the frames as
- *                                         captured, and the path is checked about once a
+ *                                         Both get the frames as captured with processing
+ *                                         off, except that .out.raw has persist.echo.mic's
+ *                                         swap. The path is checked about once a
  *                                         second while the blob reads: the Echo Show 5
  *                                         (1st gen)'s blob opens the microphones once at
  *                                         boot and never closes them.
+ *
+ * The microphone the blob hears, which echo_service mic sets. Read when the
+ * PCM opens and about once a second while the blob reads, with processing on
+ * or off, so a change applies without a restart:
+ *   persist.echo.mic                  0   the microphone swapped into channel 0, which
+ *                                         the blob keeps. Microphone 0 then sits where
+ *                                         that one was. With processing off the frames
+ *                                         stay raw, only the order changes. 0 or a
+ *                                         number past the stream's microphones leaves
+ *                                         the order alone
  */
 
 #define LOG_TAG "amznaec"
@@ -203,6 +214,9 @@ struct State {
     /* stats */
     double e_ref = 0, e_in = 0, e_out = 0;
     unsigned blocks = 0;
+    /* persist.echo.mic, the microphone swapped into channel 0 */
+    int mic = 0;
+    int64_t mic_checked_ns = 0;
     /* read timing, to tell a stalled HAL from a stalled app */
     int64_t last_read_ns = 0;
     double max_gap_ms = 0, max_proc_ms = 0;
@@ -345,10 +359,33 @@ void close_raw_dump_l() {
     g.raw_path[0] = 0;
 }
 
+/* persist.echo.mic, checked at most once a second from the read path. */
+void check_mic_l(int64_t now, bool force) {
+    if (!force && now - g.mic_checked_ns < 1000000000LL) return;
+    g.mic_checked_ns = now;
+    int mic = property_get_int32("persist.echo.mic", 0);
+    if (mic < 0 || mic >= g.mics) mic = 0;
+    if (mic != g.mic || (force && mic != 0)) ALOGI("the microphone in channel 0 is microphone %d", mic);
+    g.mic = mic;
+}
+
+/* Swaps the chosen microphone with channel 0 in every frame. The samples
+ * are only moved, never changed. */
+void use_mic_l(uint8_t* buf, unsigned count) {
+    if (g.mic <= 0 || count % g.frame_bytes) return;
+    for (unsigned off = 0; off < count; off += g.frame_bytes) {
+        uint8_t* a = buf + off;
+        uint8_t* b = a + g.mic * 3;
+        uint8_t t[3] = {a[0], a[1], a[2]};
+        a[0] = b[0]; a[1] = b[1]; a[2] = b[2];
+        b[0] = t[0]; b[1] = t[1]; b[2] = t[2];
+    }
+}
+
 /* Processing is off: the frames go to the dump as captured, while
  * persist.vendor.amznaec.dump names one, and with persist.vendor.amznaec.log
  * the longest gap between the blob's reads is logged every 5 s. */
-void raw_read_l(const void* data, unsigned count, int64_t start) {
+void raw_read_l(void* data, unsigned count, int64_t start) {
     if (g.last_read_ns) {
         double gap = (start - g.last_read_ns) / 1e6;
         if (gap > g.max_gap_ms) g.max_gap_ms = gap;
@@ -383,7 +420,9 @@ void raw_read_l(const void* data, unsigned count, int64_t start) {
             }
         }
     }
+    check_mic_l(now, false);
     if (g.raw_in) fwrite(data, 1, count, g.raw_in);
+    use_mic_l((uint8_t*)data, count);
     if (g.raw_out) fwrite(data, 1, count, g.raw_out);
 }
 
@@ -632,6 +671,7 @@ extern "C" struct pcm* pcm_open(unsigned int card, unsigned int device, unsigned
     g.mics = (int)config->channels - 2;
     g.frame_bytes = config->channels * 3;
     g.block_bytes = kBlock * g.frame_bytes;
+    check_mic_l(now_ns(), true);
     if (!g.s.enable) {
         g.raw = pcm;
         g.last_read_ns = 0;
@@ -741,6 +781,8 @@ extern "C" int pcm_read(struct pcm* pcm, void* data, unsigned int count) {
             if (got < count) { rewind(g.replay); fread(buf + got, 1, count - got, g.replay); }
         }
         if (g.dump_in) fwrite(buf, 1, count, g.dump_in);
+        check_mic_l(read, false);
+        use_mic_l(buf, count);
         g.in.insert(g.in.end(), buf, buf + count);
         size_t off = 0;
         while (g.in.size() - off >= g.block_bytes) {

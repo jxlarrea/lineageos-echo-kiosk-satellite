@@ -6,7 +6,7 @@ This guide is for the Echo Show 8 from 2019. The [Echo Show 8 (2nd gen)](echo-sh
 
 ## What the image does
 
-- **A raw microphone for Kiosk Satellite.** Kiosk Satellite hears microphone 0 as captured, with no processing from Amazon's audio HAL. Its own echo canceller then sees the speaker's echo at a fixed delay. See [Volume](#volume) for the levels that work best.
+- **A raw microphone for Kiosk Satellite.** Kiosk Satellite hears microphone 0 (or the one `echo_service mic` picks) as captured, with no processing from Amazon's audio HAL. Its own echo canceller then sees the speaker's echo at a fixed delay. See [Volume](#volume) for the levels that work best.
 - **Kiosk Satellite on first boot.** Once the Show is on Wi-Fi, the latest Kiosk Satellite release is downloaded, installed, given every permission it needs and made the device owner, so its updates install without a confirmation. Kiosk Satellite then makes itself the home launcher and reports the Show's real Wi-Fi MAC address to Home Assistant.
 - **No on-screen onboarding.** There is no setup wizard and no lock screen. adb works over USB from the first boot, so a computer only has to be allowed on the screen once. Allowed computers do not expire. Android's screen timeout is set to never, so only Kiosk Satellite dims the screen or turns it off.
 - **Set up from adb.** `echo_service` joins Wi-Fi, sets the time and time zone from your computer and changes the Show's settings without touching the screen. See [Device commands](#device-commands).
@@ -171,7 +171,16 @@ To check that all four microphones work:
    adb shell echo_service adb root off
    ```
 
-Channels 0 to 3 are the microphones and should read within a few dB of each other. Channels 4 and 5 are the speaker and read very low when nothing plays.
+Channels 0 to 3 are the microphones and should read within a few dB of each other. Channels 4 and 5 are the speaker and read very low when nothing plays. In a quiet room the test only reads background noise, so talk at a normal volume near the Show while it runs for a clearer comparison.
+
+Kiosk Satellite hears microphone 0. If microphone 0 reads well below the others, switch Kiosk Satellite to another one with `echo_service mic`. The first command switches to microphone 1. The second goes back:
+
+```sh
+adb shell echo_service mic 1
+adb shell echo_service mic 0
+```
+
+The audio stays raw, only the microphone changes. The switch applies within a second without a restart and stays across restarts and updates. `echo_service mic` shows which microphone Kiosk Satellite hears. `echo_mic_test` always shows the microphones in their own order.
 
 ### The button
 
@@ -361,6 +370,7 @@ adb shell echo_service time auto on|off
 adb shell echo_service adb wifi on|off
 adb shell echo_service adb root on|off
 adb shell echo_service adb keys expire on|off
+adb shell echo_service mic [<number>]
 adb shell echo_service lockscreen on|off
 adb shell echo_service privacy
 adb shell echo_service privacy on

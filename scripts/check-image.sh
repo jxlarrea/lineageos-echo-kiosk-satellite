@@ -194,6 +194,7 @@ esac
 case "$DEVICE" in
   athena)
     expect default_prop ro.echo.hostname echo-show-8-g2-ks
+    expect default_prop ro.echo.mics ""
     expect default_prop ro.echo.privacy_hold ""
     expect default_prop persist.sys.audio.noise_suppression ""
     expect prop ro.vendor.audio.asr_capture ""
@@ -224,6 +225,7 @@ case "$DEVICE" in
     ;;
   crown)
     expect default_prop ro.echo.hostname echo-show-8-ks
+    expect default_prop ro.echo.mics 4
     expect default_prop ro.echo.privacy_hold 1
     expect default_prop persist.sys.audio.noise_suppression 0
     expect prop ro.vendor.audio.asr_capture ""
@@ -237,6 +239,7 @@ case "$DEVICE" in
     ;;
   cronos)
     expect default_prop ro.echo.hostname echo-show-5-ks
+    expect default_prop ro.echo.mics 2
     expect default_prop ro.echo.privacy_hold ""
     expect default_prop persist.sys.audio.noise_suppression 0
     expect prop ro.vendor.audio.asr_capture ""
@@ -250,6 +253,7 @@ case "$DEVICE" in
     ;;
   checkers)
     expect default_prop ro.echo.hostname echo-show-5-g1-ks
+    expect default_prop ro.echo.mics 2
     expect default_prop ro.echo.privacy_hold 1
     expect default_prop persist.sys.audio.noise_suppression 0
     expect prop ro.vendor.audio.asr_capture ""

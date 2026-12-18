@@ -25,6 +25,11 @@ PRODUCT_PROPERTY_OVERRIDES += \
     ro.vendor.amznaec.engine=2 \
     ro.vendor.amznaec.gain_db=20
 
+# The microphones in the stream the echo canceller reads. echo_service mic
+# picks which one Kiosk Satellite hears.
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
+    ro.echo.mics=2
+
 # EchoParts' noise suppression off on a fresh install. When it is on, the
 # audio HAL wrapper sends every MIC recording through Amazon's VoIP pipeline,
 # with its AGC and noise reduction.

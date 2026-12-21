@@ -1,0 +1,135 @@
+mt8163: Free the camera HAL's unowned HIDL metadata blocks
+
+MetadataConverter::convertToHidl() allocates a camera_metadata block with
+calloc() and attaches it to the caller's hidl_vec with mOwnsBuffer false so
+AppStreamMgr can free capture result blocks itself after writing them to the
+FMQ. CameraDevice3SessionImpl::constructDefaultRequestSettings() and
+CameraDevice3Impl::getCameraCharacteristics() in libmtkcam_device3.so never
+free the block on their own and count on ~hidl_vec() to delete it after the
+HIDL reply is sent, leaking about 2.5 kB in camerahalserver every time the
+camera opens (#101).
+
+Interpose convertToHidl() in the shim camerahalserver preloads and mark the
+hidl_vec as the buffer's owner when the caller is one of those two functions,
+matched by symbol name and cached by return address.
+
+diff --git a/libshims/libcamsensormeta_shim.cpp b/libshims/libcamsensormeta_shim.cpp
+index 13e03df..dcc99a5 100644
+--- a/libshims/libcamsensormeta_shim.cpp
++++ b/libshims/libcamsensormeta_shim.cpp
+@@ -5,7 +5,9 @@
+  */
+ 
+ #include <dlfcn.h>
++#include <stddef.h>
+ #include <stdint.h>
++#include <string.h>
+ 
+ #include <new>
+ 
+@@ -166,3 +168,105 @@ extern "C" void _ZN7android7RefBaseD2Ev(void* self) {
+         original(self);
+     }
+ }
++
++namespace {
++
++constexpr const char kConvertToHidl[] =
++        "_ZN7android17MetadataConverter13convertToHidlERKN5NSCam9IMetadataEPv";
++
++// Functions in libmtkcam_device3.so that pass a stack hidl_vec to
++// convertToHidl(), send it through the HIDL reply callback and count on
++// ~hidl_vec() to free the allocated camera_metadata block.
++// CallbackHandler::convertMetaToHidl() in libmtkcam_device3_app.so frees its
++// block with free() after writing to the result FMQ and must keep ownsBuffer
++// false.
++constexpr const char kConstructDefaultRequestSettings[] =
++        "_ZN5NSCam2v324CameraDevice3SessionImpl31constructDefaultRequestSettings"
++        "EN7android8hardware6camera6device4V3_215RequestTemplateENSt3__18function"
++        "IFvNS4_6common4V1_06StatusERKNS3_8hidl_vecIhEEEEE";
++constexpr const char kGetCameraCharacteristics[] =
++        "_ZN5NSCam17CameraDevice3Impl24getCameraCharacteristicsENSt3__18function"
++        "IFvN7android8hardware6camera6common4V1_06StatusERKNS4_8hidl_vecIhEEEEE";
++
++// Layout of android::hardware::hidl_vec<uint8_t> (system/libhidl).
++struct HidlVec {
++    union {
++        uint8_t* buffer;
++        uint64_t pad;
++    };
++    uint32_t size;
++    bool ownsBuffer;
++    uint8_t tail[3];
++};
++static_assert(sizeof(HidlVec) == 16, "unexpected hidl_vec size");
++static_assert(offsetof(HidlVec, ownsBuffer) == 12, "unexpected mOwnsBuffer offset");
++
++bool callerOwnsConvertedMetadata(void* caller) {
++    // ARM and Thumb instructions are at least 2-byte aligned, so bit 0 of the
++    // cleared return address stores the ownership flag in the same word.
++    const uintptr_t addr = reinterpret_cast<uintptr_t>(caller) & ~uintptr_t{1};
++    if (addr == 0) {
++        return false;
++    }
++
++    static uintptr_t cache[8] = {};
++    for (uintptr_t& slot : cache) {
++        const uintptr_t entry = __atomic_load_n(&slot, __ATOMIC_RELAXED);
++        if (entry == 0) {
++            break;
++        }
++        if ((entry & ~uintptr_t{1}) == addr) {
++            return (entry & uintptr_t{1}) != 0;
++        }
++    }
++
++    Dl_info info = {};
++    bool owns = false;
++    if (dladdr(caller, &info) != 0 && info.dli_sname != nullptr) {
++        owns = strcmp(info.dli_sname, kConstructDefaultRequestSettings) == 0 ||
++               strcmp(info.dli_sname, kGetCameraCharacteristics) == 0;
++    }
++
++    const uintptr_t packed = addr | (owns ? uintptr_t{1} : uintptr_t{0});
++    for (uintptr_t& slot : cache) {
++        uintptr_t expected = 0;
++        if (__atomic_compare_exchange_n(&slot, &expected, packed, false,
++                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
++            break;
++        }
++        if ((expected & ~uintptr_t{1}) == addr) {
++            break;
++        }
++    }
++    return owns;
++}
++
++}  // namespace
++
++// MetadataConverter::convertToHidl() allocates a camera_metadata block with
++// calloc() and attaches it to the caller's hidl_vec with mOwnsBuffer false so
++// AppStreamMgr can free capture result blocks itself after writing them to the
++// FMQ. CameraDevice3SessionImpl::constructDefaultRequestSettings() and
++// CameraDevice3Impl::getCameraCharacteristics() never free the block on their
++// own and leave cleanup to ~hidl_vec(), which leaks about 2.5 kB every time
++// the camera opens. Hand ownership to the hidl_vec for those two callers so
++// their destructor frees the block once the HIDL reply is sent.
++extern "C" int _ZN7android17MetadataConverter13convertToHidlERKN5NSCam9IMetadataEPv(
++        void* self, const void* metadata, void* hidlVec) {
++    using ConvertToHidl = int (*)(void*, const void*, void*);
++    static auto original = reinterpret_cast<ConvertToHidl>(lookup(kMetadata, kConvertToHidl));
++    if (original == nullptr ||
++        original == &_ZN7android17MetadataConverter13convertToHidlERKN5NSCam9IMetadataEPv) {
++        return 0;
++    }
++
++    void* caller = __builtin_return_address(0);
++    const int ok = original(self, metadata, hidlVec);
++    if (ok != 0 && hidlVec != nullptr && callerOwnsConvertedMetadata(caller)) {
++        auto* vec = static_cast<HidlVec*>(hidlVec);
++        if (vec->buffer != nullptr) {
++            vec->ownsBuffer = true;
++        }
++    }
++    return ok;
++}

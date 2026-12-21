@@ -10,3 +10,5 @@ AGENTS.md
 __pycache__/
 handoff*
 .playwright-mcp/*
+GEMINI.md
+AGENTS.md

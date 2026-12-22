@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jxlarrea <jx@jxl.me>
+Date: Tue, 22 Dec 2026 09:04:46 -0500
+Subject: [PATCH] accdet: Finish the setup before requesting the jack interrupt
+
+The Echo stays on the boot logo when something is plugged into the
+3.5 mm jack at power on. mt_accdet_probe() requests the jack's interrupt
+before it creates the workqueue and sets initialized. The interrupt is
+level triggered, so with a plug in the jack it fires right away. The
+handler sees initialized == false and returns without masking the
+interrupt or changing its polarity, so it fires again as soon as it
+returns and the probe never gets to run again:
+
+  [accdet]accdet_irq_callback Cannot proceed! gpiopin=383 init=0
+
+Create the workqueue and set initialized before request_irq(), like
+Amazon's mt8167 version of this driver does. The first interrupt then
+takes the normal path: the handler sets the polarity for unplugging,
+disables the interrupt and leaves the rest to the work item.
+
+Reported-by: bkalberer (issue #102)
+---
+ .../misc/mediatek/accdet/mt8163/accdet_amzn.c | 24 +++++++++++++++----
+ 1 file changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/misc/mediatek/accdet/mt8163/accdet_amzn.c b/drivers/misc/mediatek/accdet/mt8163/accdet_amzn.c
+index 67f96bb..adf93de 100644
+--- a/drivers/misc/mediatek/accdet/mt8163/accdet_amzn.c
++++ b/drivers/misc/mediatek/accdet/mt8163/accdet_amzn.c
+@@ -268,12 +268,31 @@ static inline int accdet_setup_eint(struct platform_device *accdet_device)
+ 		gpio_direction_input(gpiopin);
+ 		gpio_set_debounce(gpiopin, accdet_dts_data.eint_debounce);
+ 
++		/* Work thread of gpio interrupts */
++		accdet_eint_wq = create_singlethread_workqueue("accdet_eint");
++		if (!accdet_eint_wq) {
++			ACCDET_ERROR("[accdet]%s no workqueue\n", __func__);
++			gpio_free(gpiopin);
++			return -ENOMEM;
++		}
++		INIT_WORK(&accdet_eint_work, accdet_eint_work_callback);
++
+ 		accdet_irq = irq_of_parse_and_map(node, 0);
++
++		/*
++		 * The interrupt is level triggered. With something in the jack
++		 * already, it fires before request_irq() returns, so the
++		 * handler must be able to do its work by then.
++		 */
++		initialized = true;
+ 		ret = request_irq(accdet_irq, accdet_irq_callback,
+ 			IRQF_TRIGGER_NONE, "accdet-eint", NULL);
+ 		if (ret != 0) {
+ 			ACCDET_ERROR("[accdet]%s EINT IRQ LINE NOT AVAILABLE\n",
+ 				__func__);
++			initialized = false;
++			destroy_workqueue(accdet_eint_wq);
++			gpio_free(gpiopin);
+ 		} else {
+ 			ACCDET_INFO("[accdet]%s- EINT accdet_irq=%d, deb=%d\n",
+ 				__func__, accdet_irq,
+@@ -428,11 +447,6 @@ int mt_accdet_probe(struct platform_device *dev)
+ 			ret);
+ 		goto clean_kpd;
+ 	}
+-	/* Work thread of gpio interrupts */
+-	accdet_eint_wq = create_singlethread_workqueue("accdet_eint");
+-	INIT_WORK(&accdet_eint_work, accdet_eint_work_callback);
+-
+-	initialized = true;
+ 
+ 	accdet_report_status();
+ 

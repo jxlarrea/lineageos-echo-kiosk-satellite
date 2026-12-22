@@ -2,7 +2,7 @@
 
 All notable changes to the Echo Show 5 (1st gen) (`checkers`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md) and [Echo Show 8 (1st gen)](CHANGELOG-crown.md) have their own.
 
-## Unreleased
+## 2026.12.6 - 2026-12-22
 
 ### Fixed
 - **The Show starts with a cable in the 3.5 mm jack** ([#102](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/102)). With something plugged into the jack at power on, the Show stayed on the boot logo until it was unplugged and restarted. The kernel's jack driver turned its interrupt on before it was ready to handle one. A plugged in cable raised that interrupt at once and it repeated forever, so the kernel never finished starting. The driver now finishes its setup first.

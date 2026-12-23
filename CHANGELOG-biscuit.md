@@ -2,7 +2,7 @@
 
 All notable changes to the Echo Dot (2nd gen) (`biscuit`) image are documented here. The [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md) and [Echo Show 8 (1st gen)](CHANGELOG-crown.md) have their own.
 
-## Unreleased
+## 2026.12.5 - 2026-12-23
 
 ### Fixed
 - **The Dot never goes to sleep** ([kiosk-satellite#2108](https://github.com/jxlarrea/kiosk-satellite/issues/2108)). When Android put the Dot to sleep, the microphones lost their clock and delivered about half the audio afterward, so the wake word stopped working until the Dot restarted. The image now holds a wake lock from boot, so Android can no longer put the Dot to sleep.

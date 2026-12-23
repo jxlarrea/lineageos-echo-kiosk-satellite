@@ -2,6 +2,9 @@
 
 A LineageOS 18.1 (Android 11) image for the 2nd generation Echo Dot (`biscuit`), tuned to run [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite) as a voice satellite, intercom and speaker for Home Assistant. The Dot has no screen, so the image leaves out everything that draws one and runs Kiosk Satellite headless.
 
+> [!IMPORTANT]
+> Power the Dot from its own power adapter, plugged into a wall outlet. Do not run it from a USB hub, a computer or the USB ports of a power strip. They may not give the Dot enough power once Wi-Fi and the speaker are busy, so it can restart or misbehave. On a USB hub, system updates fail too.
+
 ## What the image does
 
 - **A raw microphone for Kiosk Satellite.** Kiosk Satellite hears microphone 0 as captured, with nothing removed from it. Its own echo canceller then sees the speaker's echo at a fixed delay. See [Volume](#volume) for the levels that work best.
@@ -20,7 +23,7 @@ A LineageOS 18.1 (Android 11) image for the 2nd generation Echo Dot (`biscuit`),
 
 - **An unlocked Dot with TWRP.** The image needs amonet v2 and its TWRP 3.7.0_9-0. Follow [Unlocking the Echo Dot](unlocking.md#echo-dot-2nd-gen), then [Getting into TWRP](twrp.md).
 - **adb** on your computer and a micro USB cable that carries data.
-- **A power adapter of its own for the Dot,** not a USB hub. On a hub, the bootloader can start Android instead of TWRP, so system updates fail. See [Updating](#updating).
+- **The Dot's own power adapter.** The Dot runs from your computer's USB port during the installation. Move it to the adapter when you are done. On a USB hub, the bootloader can start Android instead of TWRP, so system updates fail. See [Updating](#updating).
 - **Your Wi-Fi name and password.**
 
 ## Installing
@@ -103,6 +106,8 @@ A LineageOS 18.1 (Android 11) image for the 2nd generation Echo Dot (`biscuit`),
 
 ## After installing
 
+Move the Dot from the computer to its own power adapter once Wi-Fi works. adb also works over Wi-Fi, so it no longer needs the computer.
+
 1. **Join Wi-Fi.** The second command shows the Dot's IP address:
 
    ```sh
@@ -144,7 +149,7 @@ BiscuitService downloads the release and checks it against GitHub's checksum and
 
 BiscuitService checks for a new release a minute after every boot. Kiosk Satellite asks it to check again twice a day. [Updates from your own server](offline-updates.md) covers a Dot on a network without Internet access. [Device commands](#device-commands) covers the same from adb.
 
-If an update fails with `TWRP did not run the update`, check the Dot's power first. On a USB hub, the bootloader started Android instead of TWRP every time, so TWRP never installed the update. Plug the Dot into its own power adapter or a computer's USB port. Then install the update again. `adb shell svc power reboot recovery` shows whether the restart into TWRP works: on a good supply the Dot stays in TWRP and drops off the network. Unplug it and plug it back in to start Android again.
+If an update fails with `TWRP did not run the update`, check the Dot's power first. On a USB hub, the bootloader started Android instead of TWRP every time, so TWRP never installed the update. Plug the Dot into its own power adapter. Then install the update again. `adb shell svc power reboot recovery` shows whether the restart into TWRP works: on a good supply the Dot stays in TWRP and drops off the network. Unplug it and plug it back in to start Android again.
 
 ## Settings
 

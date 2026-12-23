@@ -1,0 +1,7 @@
+# An Echo is always plugged in and has to hear its wake word, so it never goes
+# to sleep. Sleep also breaks the microphones until the next boot: they stop on
+# the Echo Show 5 (both) and Echo Show 8 (1st gen) and deliver half the audio
+# on the Echo Dot (2nd gen). Nothing releases this wake lock. The screen still
+# turns off.
+on init
+    write /sys/power/wake_lock echo_stay_awake

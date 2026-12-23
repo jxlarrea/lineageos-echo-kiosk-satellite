@@ -66,6 +66,8 @@ default_prop() {
 # wake word engine from files the user installs (common.mk). The image ships
 # none of Amazon's libraries or models, under any path.
 must_have "bin/pryond$" "etc/init/pryond\.rc$"
+# Every Echo: the wake lock that keeps it from going to sleep.
+must_have "etc/init/echo-stay-awake\.rc$"
 # The overlay is on the vendor partition, or on the product partition of the
 # Echo Show 8 (2nd gen), whose vendor image the build cannot add to. Never both:
 # they are the same package.

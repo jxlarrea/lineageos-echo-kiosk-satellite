@@ -2,6 +2,11 @@
 
 All notable changes to the Echo Show 8 (2nd gen) (`athena`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md) and [Echo Show 8 (1st gen)](CHANGELOG-crown.md) have their own.
 
+## Unreleased
+
+### Changed
+- **The Show never goes to sleep** ([kiosk-satellite#2108](https://github.com/jxlarrea/kiosk-satellite/issues/2108)). On other Echos the microphones stop working after a sleep until the next restart. The image now holds a wake lock from boot, so Android can no longer put the Show to sleep. The screen still turns off as before.
+
 ## 2026.12.3 - 2026-12-07
 
 ### Fixed

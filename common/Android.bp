@@ -85,6 +85,13 @@ prebuilt_etc {
     sub_dir: "init",
 }
 
+// Keeps every Echo from going to sleep.
+prebuilt_etc {
+    name: "echo-stay-awake.rc",
+    src: "init/echo-stay-awake.rc",
+    sub_dir: "init",
+}
+
 
 // Prints the level of each channel of an Echo Show's microphone stream and
 // can save it, to find a weak microphone or measure the speaker's echo.

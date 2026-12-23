@@ -16,6 +16,10 @@ PRODUCT_PACKAGES += \
     EchoWifiOverlay
 endif
 
+# No Echo goes to sleep (init/echo-stay-awake.rc).
+PRODUCT_PACKAGES += \
+    echo-stay-awake.rc
+
 # Amazon's wake word engine from files the user puts in /data/pryon (pryond/).
 # The image ships none of Amazon's files: pryond only reports to Kiosk
 # Satellite what it finds there and listens with it. The property tells

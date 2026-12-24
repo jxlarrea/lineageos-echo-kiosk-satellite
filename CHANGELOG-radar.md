@@ -2,7 +2,7 @@
 
 All notable changes to the Echo (2nd gen) (`radar`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Dot (3rd gen)](CHANGELOG-donut.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
-## Unreleased
+## 2026.12.1 - 2026-12-24
 
 ### Added
 - **The Echo (2nd gen) image** ([#14](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/14)). The Echo (2nd gen) is the Echo Dot (2nd gen)'s board in a bigger case with a woofer and a tweeter, so its image builds from the Dot's device tree and kernel and carries the same Kiosk Satellite Edition layer.

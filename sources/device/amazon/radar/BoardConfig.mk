@@ -10,3 +10,6 @@
 include device/amazon/biscuit/BoardConfig.mk
 
 TARGET_BOOTLOADER_BOARD_NAME := radar
+
+# The Dot's Bluetooth settings with the name phones see changed to the Echo's.
+BOARD_BLUETOOTH_BDROID_BUILDCFG_INCLUDE_DIR := device/amazon/radar/bluetooth

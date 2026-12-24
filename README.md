@@ -13,6 +13,7 @@
 <a href="https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/releases?q=athena"><img src="https://kiosksatellite.com/badges/echo/athena.svg" alt="Echo Show 8 (2nd gen) release"></a>
 <a href="https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/releases?q=biscuit"><img src="https://kiosksatellite.com/badges/echo/biscuit.svg" alt="Echo Dot (2nd gen) release"></a>
 <a href="https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/releases?q=donut"><img src="https://kiosksatellite.com/badges/echo/donut.svg" alt="Echo Dot (3rd gen) release"></a>
+<a href="https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/releases?q=radar"><img src="https://kiosksatellite.com/badges/echo/radar.svg" alt="Echo (2nd gen) release"></a>
 </p>
 
 <p align="center">

@@ -1,6 +1,6 @@
 # Updates from your own server
 
-EchoService on the Echo Shows and BiscuitService on the Echo Dot check GitHub for new releases of the image. An Echo on a network without Internet access, such as a VLAN that only reaches Home Assistant, cannot reach GitHub. Point it at a folder on your own web server instead, such as a NAS. EchoService and BiscuitService then check that folder and download new releases from it. Everything else works as before: the **Firmware** update entity in Home Assistant, the update in Kiosk Satellite's remote admin and the checks against the release signature.
+EchoService on the Echo Shows and BiscuitService on the Echo and the Echo Dots check GitHub for new releases of the image. An Echo on a network without Internet access, such as a VLAN that only reaches Home Assistant, cannot reach GitHub. Point it at a folder on your own web server instead, such as a NAS. EchoService and BiscuitService then check that folder and download new releases from it. Everything else works as before: the **Firmware** update entity in Home Assistant, the update in Kiosk Satellite's remote admin and the checks against the release signature.
 
 Kiosk Satellite updates itself on its own. Its [custom repository](https://github.com/jxlarrea/kiosk-satellite/blob/main/docs/updates.md#custom-repository) does the same for its updates. Its list is `releases.json`, so both can share one folder.
 
@@ -45,7 +45,7 @@ adb shell echo_service update check
 adb shell echo_service update status
 ```
 
-On the Echo Dot:
+On the Echo and the Echo Dots:
 
 ```sh
 adb shell setprop persist.biscuit.ota.releases http://nas.local/echo/echo-releases.json
@@ -59,7 +59,7 @@ adb shell biscuit_service update status
 adb shell setprop persist.echo.ota.releases ""
 ```
 
-On the Echo Dot, use `persist.biscuit.ota.releases`.
+On the Echo and the Echo Dots, use `persist.biscuit.ota.releases`.
 
 ## How it works
 

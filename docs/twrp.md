@@ -1,6 +1,6 @@
 # Getting into TWRP
 
-Every image installs from the TWRP that comes with the device's amonet. [Unlocking](unlocking.md) installs both. This page covers the Echo Dot (2nd gen), both Echo Show 5 generations and the Echo Show 8 (1st gen).
+Every image installs from the TWRP that comes with the device's amonet. [Unlocking](unlocking.md) installs both. This page covers every device this repository has an image for.
 
 ## Echo Dot (2nd gen)
 
@@ -99,6 +99,45 @@ adb shell bcbtool set_active b
 After switching, reboot into TWRP and run `get_active` again before installing. The installer checks that TWRP points at the active slot and stops with `assert failed` if it does not.
 
 TWRP is in a partition of its own, outside both slots. The image never writes it, the bootloader or the partition table. If a slot does not boot after an install, start TWRP, switch to the other slot with `bcbtool set_active` and reboot.
+
+## Echo (2nd gen)
+
+The image installs from TWRP 3.7.0_9-0, the recovery that comes with R0rt1z2's unlock.
+
+### Starting TWRP
+
+If the Echo is running, connect it over USB and run:
+
+```sh
+adb reboot recovery
+```
+
+Within about half a minute, `adb devices -l` lists the Echo as `recovery`. The light ring is white while TWRP runs.
+
+If the Echo does not boot, unplug its power, hold the **+** button and plug it back in. That starts TWRP. If `adb devices -l` does not list TWRP either, R0rt1z2's [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-2nd-gen-2017-radar.4801290/) covers repairing an Echo from outside Android.
+
+TWRP has no screen on the Echo. Everything runs over `adb shell`. The `twrp` command does what its buttons would on a phone, such as `twrp install` and `twrp wipe`.
+
+### Checking the version
+
+```sh
+adb shell getprop ro.twrp.version
+```
+
+It must print `3.7.0_9-0`.
+
+### The two slots
+
+The Echo has two slots, A and B, but its bootloader starts slot A whichever slot is active. The [installation](echo-2nd-gen.md#installing) installs the image into slot A. These commands show and switch the active slot from TWRP:
+
+```sh
+adb shell bcbtool get_active
+adb shell bcbtool set_active a
+```
+
+After switching, reboot into TWRP and run `get_active` again before installing. TWRP installs into the active slot. The installer stops with `assert failed` if TWRP does not point at it. With slot B active, the image lands in slot B, where the bootloader never starts it.
+
+TWRP is in a partition of its own, outside both slots. The image never writes it, the bootloader or the partition table.
 
 ## Echo Show 5 (1st gen)
 

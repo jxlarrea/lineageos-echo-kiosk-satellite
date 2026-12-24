@@ -86,6 +86,25 @@ The unlock lives in the bootloader, the preloader and the partitions that hold T
 </details>
 
 <details>
+<summary><h2 id="echo-2nd-gen">Echo (2nd gen)</h2></summary>
+
+Use [R0rt1z2](https://github.com/R0rt1z2)'s amonet package for the Echo (2nd gen). R0rt1z2's [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-2nd-gen-2017-radar.4801290/) has the package, the requirements and every step. It installs TWRP 3.7.0_9-0, which is what the image needs.
+
+> [!CAUTION]
+> The unlock and the image are only for the Echo (2nd gen) released in 2017, model XC56PY, codename `radar`. Check the model number on the bottom of the Echo before you start.
+
+> [!IMPORTANT]
+> Do not set up the Echo in the Alexa app before you unlock it. If it gets on Wi-Fi, Fire OS can update to a build the unlock does not support. Check the thread for the supported builds first.
+
+This page does not repeat the procedure. Follow the thread itself and ask there if something is unclear.
+
+Keep the USB connection you made for the unlock. TWRP is only reachable over USB, so installing the image needs it too.
+
+The unlock lives in the bootloader, the preloader and the partitions that hold TWRP. The image never writes them. Do not write them with other tools either.
+
+</details>
+
+<details>
 <summary><h2 id="echo-show-5-1st-gen">Echo Show 5 (1st gen)</h2></summary>
 
 Use [R0rt1z2](https://github.com/R0rt1z2)'s amonet 2 package for the Echo Show 5 (1st gen), linked from R0rt1z2's [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-show-5-1st-gen-2019-checkers.4762900/). Its `fastbrick` script unlocks the Show over USB and writes TWRP 3.7.0_9-0, which is what the image needs.

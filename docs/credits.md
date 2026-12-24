@@ -44,9 +44,16 @@ The Echo Show 8 (2nd gen) image is this repository's own port and uses none of a
 - [k4y0z](https://github.com/chaosmaster) made the first port of amonet to the Echo Dot.
 - [R0rt1z2](https://github.com/R0rt1z2) continued [that port](https://github.com/R0rt1z2/amonet/tree/mt8163-biscuit), released it with [TWRP](https://github.com/R0rt1z2/twrp_device_amazon_echo-mt8163) and keeps the [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-dot-2nd-gen-2016-biscuit.4761416/).
 - [R0rt1z2](https://github.com/R0rt1z2) wrote the unlock for the Echo Dot (3rd gen), released it with TWRP and keeps its [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-dot-3rd-gen-2018-donut.4801400/).
+- [R0rt1z2](https://github.com/R0rt1z2) wrote the amonet port for the Echo (2nd gen), released it with TWRP and keeps its [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-2nd-gen-2017-radar.4801290/).
 - [bboe](https://github.com/bboe) wrote [firebreak](https://github.com/bboe/firebreak), which unlocks a Dot in one run.
 - [R0rt1z2](https://github.com/R0rt1z2) wrote saiyaku, which unlocks the Echo Show 8 (2nd gen) and keeps its [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-show-8-2nd-gen-2021-athena.4804958/).
 - [k4y0z](https://github.com/chaosmaster) and [R0rt1z2](https://github.com/R0rt1z2) made amonet's `fastbrick`, which unlocks the Echo Shows on amonet 2. R0rt1z2 keeps the Echo Show 5 (1st gen) [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-show-5-1st-gen-2019-checkers.4762900/), the Echo Show 5 (2nd gen) [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-show-5-2nd-gen-2021-cronos.4772596/) and the Echo Show 8 (1st gen) [XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-show-8-1st-gen-2019-crown.4766687/).
+
+## The Echo (2nd gen)
+
+The Echo (2nd gen) image started in [issue #14](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/14). GatoPharaoh, kirby6365 and P-v-D ran the Echo Dot (2nd gen) image on their Echos and reported that it works but sounds muffled. [ulilaun](https://github.com/ulilaun) found the reason: the tweeter is on the codec's left output and the woofer on the right. The Dot's audio path mutes the left one. ulilaun also published a workaround that plays both drivers, which [shbatm](https://github.com/shbatm) confirmed on two more Echos. This repository's image does it another way, with a crossover in its audio HAL. It carries none of that workaround's code. The cause it fixes is the one that thread found.
+
+The workaround's equalizer follows [EchoMuse](https://github.com/wilbowes/EchoMuse)'s measurements of what Fire OS does to the Echo's sound. Those notes said that Fire OS lifts the range around the crossover, which is where this image's own recordings then found the response too low.
 
 ## SpeexDSP
 

@@ -43,6 +43,10 @@ The build container gets half of the host's CPUs and half of its memory without 
 
 `scripts/extract-biscuit-blobs.sh` downloads the Fire OS 6.5.7.4 OTA, unpacks its system image and copies every file `blobs/biscuit/*.txt` lists, after checking its size and checksum. It also applies the fixups the Fire OS audio libraries need on Android 11. Staging runs it.
 
+## The Echo (2nd gen)
+
+`make radar` builds the Echo (2nd gen) image from the Echo Dot (2nd gen)'s device tree, kernel and proprietary files. The Echo has a product of its own in `sources/device/amazon/radar`, which inherits the Dot's. Its layer is in `device/radar`. Staging applies `patches/biscuit/` before `patches/radar/`, so a patch for the Dot reaches the Echo too. What the Echo does differently at run time, such as playing two speaker drivers, hangs on properties its layer sets.
+
 ## The Echo Dot (3rd gen)'s firmware files
 
 `scripts/extract-donut-blobs.sh` takes the Wi-Fi and Bluetooth firmware and calibration files `blobs/donut/radio.txt` lists from a dump of the Dot's Fire OS 6 system partition, after checking each file's size and checksum. Staging runs it. Everything else in the image is built from source, the kernel included ([android_kernel_amazon_mt8167](https://github.com/jxlarrea/android_kernel_amazon_mt8167)).

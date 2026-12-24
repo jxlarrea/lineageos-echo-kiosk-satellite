@@ -2,6 +2,9 @@
 
 A LineageOS 18.1 (Android 11) image for the 2nd generation Echo Dot (`biscuit`), tuned to run [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite) as a voice satellite, intercom and speaker for Home Assistant. The Dot has no screen, so the image leaves out everything that draws one and runs Kiosk Satellite headless.
 
+> [!NOTE]
+> The [Echo (2nd gen)](echo-2nd-gen.md) has an image of its own. This one starts on an Echo too, but it leaves the Echo's tweeter silent.
+
 > [!IMPORTANT]
 > Power the Dot from its own power adapter, plugged into a wall outlet. Do not run it from a USB hub, a computer or the USB ports of a power strip. They may not give the Dot enough power once Wi-Fi and the speaker are busy, so it can restart or misbehave. On a USB hub, system updates fail too.
 

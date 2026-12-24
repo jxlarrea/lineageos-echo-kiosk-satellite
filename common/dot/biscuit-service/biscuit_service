@@ -45,8 +45,8 @@ WiFi:
   wifi off                   disable WiFi
   wifi country [<code>|default]
                              the country whose WiFi rules apply, such as DE.
-                             It decides which channels WiFi may use. Echo Dot
-                             (2nd gen) only
+                             It decides which channels WiFi may use. Not on
+                             the Echo Dot (3rd gen)
 
 adb:
   adb [status]               USB, Wi-Fi and root
@@ -179,11 +179,12 @@ case "$1" in
                 start "$PKG.WIFI_OFF"
                 ;;
             country)
-                # Only the Echo Dot (2nd gen)'s WiFi driver takes a country
-                # from Android. The 3rd gen's library for wpa_supplicant sends
-                # it in a form its driver does not read, so that driver stays
-                # on the worldwide rules, which have channels 12 and 13.
-                if [ "$(getprop ro.product.device)" != biscuit ]; then
+                # Only the WiFi driver of the Echo Dot (2nd gen) and the Echo
+                # (2nd gen), which share it, takes a country from Android. The
+                # Dot 3rd gen's library for wpa_supplicant sends it in a form
+                # its driver does not read, so that driver stays on the
+                # worldwide rules, which have channels 12 and 13.
+                if [ "$(getprop ro.product.device)" = donut ]; then
                     echo "This Dot's WiFi follows the worldwide rules, which include 2.4 GHz channels 12 and 13. It takes no country."
                     [ -z "${3:-}" ]
                     exit

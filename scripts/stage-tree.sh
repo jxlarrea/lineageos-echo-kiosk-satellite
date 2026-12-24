@@ -4,7 +4,8 @@
 #
 # Patch sets use the amazon-oss layout: <set>/<project path>/NNNN-*.patch.
 # They apply in this order: amazon-oss's own patches/ project, then
-# patches/common, then patches/<device>. The tree is shared by every device,
+# patches/common, then the patches of the device this one builds on, if any,
+# then patches/<device>. The tree is shared by every device,
 # so when the patch list changes (another device, a new or edited patch)
 # every file any patch set touches goes back to its synced state first.
 set -euo pipefail
@@ -18,14 +19,24 @@ STATE_FILE="$STATE_DIR/patches.sha256"
 TOUCHED_FILE="$STATE_DIR/touched-files"
 
 case "$DEVICE" in
-  crown|cronos|checkers|athena|biscuit|donut) ;;
-  *) echo "ERROR: set DEVICE to crown, cronos, checkers, athena, biscuit or donut" >&2; exit 1 ;;
+  crown|cronos|checkers|athena|biscuit|donut|radar) ;;
+  *) echo "ERROR: set DEVICE to crown, cronos, checkers, athena, biscuit, donut or radar" >&2; exit 1 ;;
+esac
+
+# The device whose patches and blobs this one builds on. The Echo (2nd gen)
+# is the Echo Dot (2nd gen)'s board with two speaker drivers, and it builds
+# from the Dot's device tree and kernel.
+case "$DEVICE" in
+  radar) BASE=biscuit ;;
+  *) BASE= ;;
 esac
 
 [[ -d "$TREE/build" ]] || { echo "ERROR: LineageOS 18.1 not synced at $TREE" >&2; exit 1; }
 [[ -d "$TREE/device/amazon/mt8163-common" ]] || { echo "ERROR: amazon-oss sources missing; run scripts/sync.sh" >&2; exit 1; }
 
-PATCH_SETS=("$TREE/patches" "$REPO_ROOT/patches/common" "$REPO_ROOT/patches/$DEVICE")
+PATCH_SETS=("$TREE/patches" "$REPO_ROOT/patches/common")
+[[ -z "$BASE" ]] || PATCH_SETS+=("$REPO_ROOT/patches/$BASE")
+PATCH_SETS+=("$REPO_ROOT/patches/$DEVICE")
 
 copy_dir() {
   local src="$1" dst="$2"
@@ -138,9 +149,13 @@ else
   printf '%s\n' "$manifest" >"$STATE_FILE"
 fi
 
-# Blobs a device takes from its own stock firmware instead of amazon-oss.
-if [[ -x "$REPO_ROOT/scripts/extract-$DEVICE-blobs.sh" ]]; then
-  LINEAGE_TREE="$TREE" "$REPO_ROOT/scripts/extract-$DEVICE-blobs.sh"
-fi
+# Blobs a device takes from its own stock firmware instead of amazon-oss, or
+# from the stock firmware of the device it builds on.
+for blobs in "$DEVICE" $BASE; do
+  if [[ -x "$REPO_ROOT/scripts/extract-$blobs-blobs.sh" ]]; then
+    LINEAGE_TREE="$TREE" "$REPO_ROOT/scripts/extract-$blobs-blobs.sh"
+    break
+  fi
+done
 
 echo "Staged the Kiosk Satellite Edition layer and patches for $DEVICE."

@@ -14,8 +14,8 @@ DEVICE="${DEVICE:-}"
 OUT="$TREE/out/target/product/$DEVICE"
 
 case "$DEVICE" in
-  biscuit|donut|crown|cronos|checkers|athena) ;;
-  *) echo "ERROR: set DEVICE to biscuit, donut, crown, cronos, checkers or athena" >&2; exit 2 ;;
+  biscuit|donut|radar|crown|cronos|checkers|athena) ;;
+  *) echo "ERROR: set DEVICE to biscuit, donut, radar, crown, cronos, checkers or athena" >&2; exit 2 ;;
 esac
 
 TARGET_FILES="${1:-$(ls "$OUT"/obj/PACKAGING/target_files_intermediates/lineage_"$DEVICE"-target_files-*.zip 2>/dev/null | head -n 1)}"
@@ -112,7 +112,7 @@ SHOW_PARTS=(
   "etc/echo-ota/"
 )
 
-if [[ "$DEVICE" == biscuit || "$DEVICE" == donut ]]; then
+if [[ "$DEVICE" == biscuit || "$DEVICE" == donut || "$DEVICE" == radar ]]; then
   must_have "${DOT_PARTS[@]}"
   must_not_have "${SHOW_PARTS[@]}"
   RELEASE_PROP_NAME=ro.biscuit.release
@@ -185,7 +185,7 @@ AMZNAEC_PARTS=(
 )
 case "$DEVICE" in
   athena) must_have "${ATHENA_PARTS[@]}"; must_not_have "${AMZNAEC_PARTS[@]}" ;;
-  biscuit) must_not_have "${ATHENA_PARTS[@]}" ;;
+  biscuit|radar) must_not_have "${ATHENA_PARTS[@]}" ;;
   # The Echo Dot (3rd gen) has the MT7668's Bluetooth module too.
   donut) for part in "${ATHENA_PARTS[@]}"; do
       [[ "$part" == *btmtksdio* ]] || must_not_have "$part"
@@ -265,7 +265,7 @@ case "$DEVICE" in
     wrapper_has_asr_capture && fail "the audio HAL wrapper has the Echo Show 8's ASR capture"
     boot_animation 480
     ;;
-  biscuit|donut)
+  biscuit|donut|radar)
     # The recovery partition holds the TWRP the unlock installed. The zip
     # writes the boot and system partitions of the slot TWRP booted on,
     # through TWRP's links, and nothing else. The image carries nothing that

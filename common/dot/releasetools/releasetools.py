@@ -27,6 +27,7 @@ _RELEASE_PROP = "META-INF/com/amazon/biscuit/release.prop"
 _NAMES = {
     "biscuit": "amonet v2 TWRP on the Echo Dot (2nd gen)",
     "donut": "TWRP 3.7.0_9-0 on the Echo Dot (3rd gen)",
+    "radar": "TWRP 3.7.0_9-0 on the Echo (2nd gen)",
 }
 
 _SLOT_ASSERTION = (

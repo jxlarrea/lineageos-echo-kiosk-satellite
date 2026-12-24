@@ -1,0 +1,18 @@
+mt8163: Build for the Echo (2nd gen)
+
+The Echo (2nd gen), radar, builds from the Echo Dot (2nd gen)'s device
+tree with a codename of its own, and the common tree only builds its
+modules for the devices it lists.
+
+diff --git a/Android.mk b/Android.mk
+index c5c41dc..32d62ab 100644
+--- a/Android.mk
++++ b/Android.mk
+@@ -5,6 +5,6 @@
+ 
+ LOCAL_PATH := $(call my-dir)
+ 
+-ifneq ($(filter biscuit checkers cronos crown douglas giza karnak mustang rook,$(TARGET_DEVICE)),)
++ifneq ($(filter biscuit checkers cronos crown douglas giza karnak mustang radar rook,$(TARGET_DEVICE)),)
+ include $(call all-makefiles-under,$(LOCAL_PATH))
+ endif

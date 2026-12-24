@@ -175,7 +175,7 @@ Ahead of that split, six filters shape the sound:
 
 | Filter | What it does |
 | --- | --- |
-| Low shelf at 100 Hz, +4 dB | More bass, where the woofer's output falls away |
+| Low shelf at 100 Hz, +4 dB | More bass, where the woofer's output falls away. It follows the level, see below |
 | 300 Hz, +1 dB | Set by ear |
 | 2.2 kHz, -6 dB | Takes out a peak, where both drivers play and the tweeter resonates |
 | 3 kHz, +2 dB | Set by ear |
@@ -183,6 +183,12 @@ Ahead of that split, six filters shape the sound:
 | 8.9 kHz, -7 dB | Takes out the tweeter's peak |
 
 The cut at 2.2 kHz, the lift at 3.7 kHz and the cut at 8.9 kHz were fitted to those two recordings. Together with the flipped tweeter, they cut the unevenness from 300 Hz to 10 kHz roughly in half in both.
+
+The bass shelf follows the level. Quiet bass gets the full 4 dB. As the bass gets loud, the lift shrinks, and from about -6 dBFS there is none. At full volume the Echo's output stage is at its limit by then, and a fixed lift only added distortion there. To change the level the lifted bass may reach, set it in dBFS from -40 to 0. It is -8 unless you change it:
+
+```sh
+adb shell setprop persist.biscuit.spk_bass_limit_db -8
+```
 
 To use filters of your own, list up to eight as `frequency:gain:Q`, separated by commas. An `l` or an `h` in front of the frequency makes a filter a low or a high shelf. The gain goes from -12 to 12 dB and Q from 0.3 to 10. The first command sets the image's own filters as a list to start from. The second turns all filters off and the third goes back to the image's own:
 
@@ -192,7 +198,7 @@ adb shell setprop persist.biscuit.spk_correction 0
 adb shell "setprop persist.biscuit.spk_correction ''"
 ```
 
-A new list applies within a second, also while music plays. It stays across restarts and updates. If the value is not such a list, the image keeps its own filters and says so in `adb logcat`.
+A new list applies within a second, also while music plays. It stays across restarts and updates. If the value is not such a list, the image keeps its own filters and says so in `adb logcat`. The first low shelf in your list with a gain above 0 follows the level like the image's own.
 
 The split between the drivers has settings of its own, which apply the same way. Setting one to `''` as in the third command above goes back to its default:
 
@@ -210,7 +216,7 @@ Lower the handover frequency with care. The tweeter resonates around 2 kHz and g
 adb shell setprop persist.biscuit.spk_gain_db 3
 ```
 
-Whatever the filters add, the image takes out of the signal first and gives back in the amplifier, so a boost does not clip the signal.
+Whatever the other filters add, the image takes out of the signal first and gives back in the amplifier gain, so the samples do not clip. A large boost of your own can still overdrive the amplifier at full volume.
 
 ### Bluetooth
 

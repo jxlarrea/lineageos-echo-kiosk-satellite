@@ -278,7 +278,17 @@ static void set_speaker_amp(bool on) {
  * of its own, as "hz:dB:Q" separated by commas, and 0 turns them off. An l
  * or an h in front of the frequency makes a filter a low or a high shelf.
  *
- * A new value of these four applies within a second, also while music plays.
+ * The bass shelf follows the level (speaker_bass_lift). At full volume the
+ * output stage is at its limit from about -3 dBFS: 50 to 400 Hz sweeps
+ * recorded next to the Echo gained no level from a fixed shelf there, only
+ * distortion, 6 to 8 dB more of it at 70 to 90 Hz. So the shelf lifts quiet
+ * bass in full and fades out as the bass it would produce passes
+ * persist.biscuit.spk_bass_limit_db, -8 dBFS unless set. Fire OS lowers
+ * its own bass lift as the volume goes up for the same reason. The first
+ * low shelf with a gain above 0 in the list is the one that does this. It
+ * needs no headroom, since it never lifts bass past that level.
+ *
+ * A new value of these five applies within a second, also while music plays.
  */
 #define SPK_MAX_CHANNELS 2
 #define SPK_HPF_SECTIONS 2
@@ -288,6 +298,9 @@ static void set_speaker_amp(bool on) {
 #define SPK_TWEETER_DEFAULT_DB 3
 #define SPK_TWEETER_DEFAULT_INVERT true
 #define SPK_CORRECTION_MAX 8
+#define SPK_BASS_LIMIT_DEFAULT_DB (-8)
+#define SPK_BASS_ATTACK_MS 5.0f
+#define SPK_BASS_RELEASE_MS 200.0f
 #define SPK_PEAK_STEPS 120
 #define SPK_WOOFER_HPF_HZ 59.0f
 #define SPK_WOOFER_HPF_Q 0.9f
@@ -328,6 +341,17 @@ struct speaker_tuning {
     int correction_count;
     /* The property the correction was built from. */
     char correction_prop[PROPERTY_VALUE_MAX];
+    /* The bass shelf that follows the level: the shelf at its full gain,
+     * the low-pass its level is read through and the envelope of that. */
+    bool bass_dynamic;
+    struct biquad bass_shelf;
+    struct biquad bass_detect;
+    float bass_full;
+    float bass_limit;
+    int bass_limit_db;
+    float bass_env;
+    float bass_attack;
+    float bass_release;
     /* 1 or -1: the tweeter's polarity. */
     float tweeter_sign;
     /* The headroom the filters need, as a factor and in dB. */
@@ -457,6 +481,26 @@ static float biquad_run(struct biquad* sections, int count, int c, float x) {
     return x;
 }
 
+/*
+ * The bass shelf, as much of it as the level allows. The bass under about
+ * twice the shelf's frequency is followed with a fast attack and a slow
+ * release. While that bass, lifted in full, stays under the limit, the
+ * output is the shelf's. Above it the lift shrinks so the lifted bass stays
+ * at the limit, down to no lift at all.
+ */
+static float speaker_bass_lift(struct speaker_tuning* t, float x) {
+    float level = fabsf(biquad_run(&t->bass_detect, 1, 0, x));
+    float lifted = biquad_run(&t->bass_shelf, 1, 0, x);
+    float boost = t->bass_full;
+
+    t->bass_env += (level - t->bass_env) * (level > t->bass_env ? t->bass_attack : t->bass_release);
+    if (t->bass_env * boost > t->bass_limit) {
+        boost = t->bass_limit / t->bass_env;
+        if (boost < 1.0f) boost = 1.0f;
+    }
+    return x + (lifted - x) * (boost - 1.0f) / (t->bass_full - 1.0f);
+}
+
 /* Reads "hz:dB:Q,..." into filters, each with an optional l or h in front
  * for a shelf. Returns how many, or -1 for a value that is not such a list. */
 static int parse_tone_filters(const char* value, struct tone_filter* filters, int max, float rate) {
@@ -495,6 +539,7 @@ static bool speaker_xover_load(struct biscuit_stream_out* out, bool force) {
     int xover = property_get_int32("persist.biscuit.spk_xover_hz", SPK_XOVER_DEFAULT_HZ);
     int tweeter_db = property_get_int32("persist.biscuit.spk_tweeter_db", SPK_TWEETER_DEFAULT_DB);
     bool invert = property_get_bool("persist.biscuit.spk_tweeter_invert", SPK_TWEETER_DEFAULT_INVERT);
+    int bass_limit_db = property_get_int32("persist.biscuit.spk_bass_limit_db", SPK_BASS_LIMIT_DEFAULT_DB);
     char correction[PROPERTY_VALUE_MAX];
     struct tone_filter filters[SPK_CORRECTION_MAX];
     int count;
@@ -502,12 +547,15 @@ static bool speaker_xover_load(struct biscuit_stream_out* out, bool force) {
     int i, n;
 
     property_get("persist.biscuit.spk_correction", correction, "");
+    if (bass_limit_db < -40) bass_limit_db = -40;
+    if (bass_limit_db > 0) bass_limit_db = 0;
 
     if (xover < 500 || xover > (int)out->rate / 4) xover = SPK_XOVER_DEFAULT_HZ;
     if (tweeter_db < -12) tweeter_db = -12;
     if (tweeter_db > 12) tweeter_db = 12;
     if (!force && xover == t->xover_hz && tweeter_db == t->tweeter_db &&
-        invert == t->tweeter_invert && !strcmp(correction, t->correction_prop)) {
+        invert == t->tweeter_invert && bass_limit_db == t->bass_limit_db &&
+        !strcmp(correction, t->correction_prop)) {
         return false;
     }
     if (!strcmp(correction, "0") || !strcmp(correction, "off")) {
@@ -528,6 +576,27 @@ static bool speaker_xover_load(struct biscuit_stream_out* out, bool force) {
     }
     biquad_highpass(&t->woofer[SPK_XOVER_SECTIONS], (float)out->rate, SPK_WOOFER_HPF_HZ,
                     SPK_WOOFER_HPF_Q);
+    /* The first low shelf that lifts the bass follows the level. The rest
+     * of the list is fixed. */
+    t->bass_dynamic = false;
+    for (i = 0; i < count; i++) {
+        float detect_hz = filters[i].hz * 2.0f;
+
+        if (filters[i].type != 'l' || filters[i].db < 0.5f) continue;
+        if (detect_hz > out->rate / 4.0f) detect_hz = out->rate / 4.0f;
+        biquad_shelf(&t->bass_shelf, (float)out->rate, filters[i].hz, filters[i].q, filters[i].db,
+                     false);
+        biquad_lowpass(&t->bass_detect, (float)out->rate, detect_hz, 0.7071f);
+        t->bass_full = powf(10.0f, filters[i].db / 20.0f);
+        t->bass_limit = powf(10.0f, bass_limit_db / 20.0f);
+        t->bass_attack = 1.0f - expf(-1.0f / (SPK_BASS_ATTACK_MS / 1000.0f * out->rate));
+        t->bass_release = 1.0f - expf(-1.0f / (SPK_BASS_RELEASE_MS / 1000.0f * out->rate));
+        t->bass_env = 0.0f;
+        t->bass_dynamic = true;
+        memmove(&filters[i], &filters[i + 1], (count - i - 1) * sizeof(filters[0]));
+        count--;
+        break;
+    }
     for (i = 0; i < count; i++) {
         if (filters[i].type == 'p') {
             biquad_peak(&t->correction[i], (float)out->rate, filters[i].hz, filters[i].q,
@@ -559,6 +628,7 @@ static bool speaker_xover_load(struct biscuit_stream_out* out, bool force) {
     t->xover_hz = xover;
     t->tweeter_db = tweeter_db;
     t->tweeter_invert = invert;
+    t->bass_limit_db = bass_limit_db;
     strlcpy(t->correction_prop, correction, sizeof(t->correction_prop));
     return true;
 }
@@ -623,6 +693,7 @@ static const void* speaker_tuning_process(struct biscuit_stream_out* out, const 
             /* Left is the tweeter, right the woofer. */
             float mono = (v[0] + v[1]) / 2.0f;
 
+            if (t->bass_dynamic) mono = speaker_bass_lift(t, mono);
             mono = biquad_run(t->correction, t->correction_count, 0, mono) * t->pad;
             v[0] = biquad_run(t->tweeter, SPK_XOVER_SECTIONS, 0, mono) * t->tweeter_sign;
             v[1] = biquad_run(t->woofer, SPK_XOVER_SECTIONS + 1, 0, mono);

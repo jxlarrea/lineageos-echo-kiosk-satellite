@@ -270,11 +270,11 @@ static void set_speaker_amp(bool on) {
  * 3.7 kHz and a cut at 8.9 kHz, fitted to the two recordings together. They
  * bring the spread of the sixth octave bands from 300 Hz to 10 kHz from
  * about 4 dB down to about 2 dB in both.
- * Two more filters shape the bass, set by ear on top of that: a low shelf
- * of 4 dB at 100 Hz, where the woofer's output falls away, and 1 dB at
- * 300 Hz. They have the shapes of Kiosk Satellite's equalizer bands, where
- * they were tried first.
- * persist.biscuit.spk_correction replaces all five with up to eight filters
+ * Three more filters were set by ear on top of that: a low shelf of 4 dB
+ * at 100 Hz, where the woofer's output falls away, 1 dB at 300 Hz and 2 dB
+ * at 3 kHz. They have the shapes of Kiosk Satellite's equalizer bands,
+ * where they were tried first.
+ * persist.biscuit.spk_correction replaces all six with up to eight filters
  * of its own, as "hz:dB:Q" separated by commas, and 0 turns them off. An l
  * or an h in front of the frequency makes a filter a low or a high shelf.
  *
@@ -312,6 +312,7 @@ static const struct tone_filter speaker_correction[] = {
         {'l', 100.0f, 4.0f, 0.7071f},
         {'p', 300.0f, 1.0f, 0.9f},
         {'p', 2200.0f, -6.0f, 4.0f},
+        {'p', 3000.0f, 2.0f, 0.9f},
         {'p', 3700.0f, 5.0f, 0.7f},
         {'p', 8900.0f, -7.0f, 3.5f},
 };

@@ -2,6 +2,11 @@
 
 All notable changes to the Echo Dot (2nd gen) (`biscuit`) image are documented here. The [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md) and [Echo Show 8 (1st gen)](CHANGELOG-crown.md) have their own.
 
+## Unreleased
+
+### Fixed
+- **Listing the mixer controls no longer breaks the sound.** Reading every mixer control over adb, as `tinymix` does without arguments, started a headphone calibration in the kernel. It took over the playback buffer while the speaker output was open, and from then on the Dot played a loud buzz until it restarted. The kernel no longer runs that calibration, which measured an output the Dot does not have.
+
 ## 2026.12.5 - 2026-12-23
 
 ### Fixed

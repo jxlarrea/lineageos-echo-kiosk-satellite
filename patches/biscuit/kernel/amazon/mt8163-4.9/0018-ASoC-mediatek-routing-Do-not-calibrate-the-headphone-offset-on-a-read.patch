@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jxlarrea <jx@jxl.me>
+Date: Wed, 23 Dec 2026 23:42:00 -0500
+Subject: [PATCH] ASoC: mediatek: routing: Do not calibrate the headphone
+ offset on a read
+
+The first read of "Audio HPL Offset" or "Audio HPR Offset" ran
+GetAudioTrimOffset(). That points the DL1 memory interface at its own
+48 KiB buffer, sets the I2S rate to 44.1 kHz and switches DL1 on and off
+to measure the PMIC's headphone output.
+
+With a playback stream open, DL1 then read from a buffer the stream
+never writes to and every pointer update saw an underrun. The stream
+restarted about 50 times a second until it closed. The Echo Dot never
+puts its output in standby, so there it lasted until a reboot. Listing
+all mixer controls was enough to start it.
+
+The Echo Dot and the Echo play through an I2S codec and do not use the
+PMIC's headphone output. Return the stored offset and drop the
+calibration.
+---
+ .../mt_soc_pcm_routing.c                      | 94 ++-----------------
+ 1 file changed, 7 insertions(+), 87 deletions(-)
+
+diff --git a/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_routing.c b/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_routing.c
+index a6c7996f..4b9249bb 100644
+--- a/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_routing.c
++++ b/sound/soc/mediatek/mt_soc_audio_8163_amzn/mt_soc_pcm_routing.c
+@@ -90,9 +90,7 @@ static bool mModemPcm_ASRC_on;
+ #endif
+ 
+ static bool AudioI2S1Setting;
+-static bool mHplCalibrated;
+ static int mHplOffset;
+-static bool mHprCalibrated;
+ static int mHprOffset;
+ static bool AudDrvSuspend_ipoh_Status;
+ static bool Audio_DacMux_Output;
+@@ -678,86 +676,18 @@ static int Audio_Irqcnt2_Set(struct snd_kcontrol *kcontrol,
+ static struct snd_dma_buffer *Dl1_Playback_dma_buf;
+ #endif
+ 
+-static void GetAudioTrimOffset(int channels)
+-{
+-#if 1
+-	int Buffer_on_value = 0, Buffer_offl_value = 0, Buffer_offr_value = 0;
+-	int count = 0, countlimit = 5;
+-	int val_hpr_on_sum = 0, val_hpl_on_sum = 0;
+-	const int off_counter = 20, on_counter  = 20, Const_DC_OFFSET = 0;
+-
+-	pr_debug("%s channels = %d\n", __func__, channels);
+-
+-	/*  open headphone and digital part */
+-	AudDrv_Clk_On();
+-	AudDrv_Emi_Clk_On();
+-	OpenAfeDigitaldl1(true);
+-
+-	setHpDcCalibration(AUDIO_ANALOG_DEVICE_OUT_HEADSETR, 0);
+-	setHpDcCalibration(AUDIO_ANALOG_DEVICE_OUT_HEADSETL, 0);
+-
+-	/* get DC value when off */
+-	Buffer_offl_value = PMIC_IMM_GetOneChannelValue(AUXADC_HP_L_CHANNEL,
+-		 off_counter, 0);
+-	pr_debug("%s, Buffer_offl_value = %d\n", __func__, Buffer_offl_value);
+-
+-	Buffer_offr_value = PMIC_IMM_GetOneChannelValue(AUXADC_HP_R_CHANNEL,
+-		 off_counter, 0);
+-	pr_debug("%s, Buffer_offr_value = %d\n", __func__, Buffer_offr_value);
+-
+-	OpenAnalogHeadphone(true);
+-	setHpDcCalibrationGain(AUDIO_ANALOG_DEVICE_OUT_HEADSETR, 14);
+-	setHpDcCalibrationGain(AUDIO_ANALOG_DEVICE_OUT_HEADSETL, 14);
+-
+-	usleep_range(10*1000, 20*1000);
+-	for (count = 0; count < countlimit; count++) {
+-		Buffer_on_value = PMIC_IMM_GetOneChannelValue(
+-			AUXADC_HP_L_CHANNEL, on_counter, 0);
+-		val_hpl_on_sum += Buffer_on_value;
+-		pr_debug("%s,Buf_on_val %d,Bufoffl_val %d, val_hpl %d\n",
+-		 __func__,
+-			Buffer_on_value, Buffer_offl_value, val_hpl_on_sum);
+-
+-		Buffer_on_value = PMIC_IMM_GetOneChannelValue(
+-			AUXADC_HP_R_CHANNEL, on_counter, 0);
+-		val_hpr_on_sum += Buffer_on_value;
+-		pr_debug("%s,Buf-on_val %d, Buf_offr_val %d,val = %d\n",
+-			 __func__,
+-			Buffer_on_value, Buffer_offr_value, val_hpr_on_sum);
+-	}
+-	mHplOffset = (val_hpl_on_sum / countlimit) - Buffer_offl_value
+-		 + Const_DC_OFFSET;
+-	mHprOffset = (val_hpr_on_sum / countlimit) - Buffer_offr_value
+-		 + Const_DC_OFFSET;
+-	pr_debug("%s, mHplOffset = %d, mHprOffset = %d\n",
+-		 __func__, mHplOffset, mHprOffset);
+-
+-	OpenAnalogHeadphone(false);
+-
+-	OpenAfeDigitaldl1(false);
+-
+-	AudDrv_Emi_Clk_Off();
+-	AudDrv_Clk_Off();
+-#endif
+-}
+-
+ static int Audio_Hpl_Offset_Get(struct snd_kcontrol *kcontrol,
+ 	struct snd_ctl_elem_value *ucontrol)
+ {
+ #ifndef EFUSE_HP_TRIM
++	/*
++	 * No calibration on a read. It measured the PMIC's headphone output,
++	 * which these boards do not use, and it took over the DL1 buffer and
++	 * the I2S rate to do it. A read while a stream was open left that
++	 * stream restarting on an underrun until it closed.
++	 */
+ 	pr_debug("%s\n", __func__);
+-	AudDrv_ANA_Clk_On();
+-	AudDrv_Clk_On();
+-	if (mHplCalibrated == false) {
+-		GetAudioTrimOffset(AUDIO_OFFSET_TRIM_MUX_HPL);
+-		SetHprTrimOffset(mHprOffset);
+-		SetHplTrimOffset(mHplOffset);
+-		mHplCalibrated = true;
+-		mHprCalibrated = true;
+-	}
+ 	ucontrol->value.integer.value[0] = mHplOffset;
+-	AudDrv_Clk_Off();
+-	AudDrv_ANA_Clk_Off();
+ #else
+ 	ucontrol->value.integer.value[0] = 2048;
+ #endif
+@@ -782,18 +712,8 @@ static int Audio_Hpr_Offset_Get(struct snd_kcontrol *kcontrol,
+ {
+ 	pr_debug("%s\n", __func__);
+ #ifndef EFUSE_HP_TRIM
+-	AudDrv_ANA_Clk_On();
+-	AudDrv_Clk_On();
+-	if (mHprCalibrated == false) {
+-		GetAudioTrimOffset(AUDIO_OFFSET_TRIM_MUX_HPR);
+-		SetHprTrimOffset(mHprOffset);
+-		SetHplTrimOffset(mHplOffset);
+-		mHplCalibrated = true;
+-		mHprCalibrated = true;
+-	}
++	/* No calibration on a read, see Audio_Hpl_Offset_Get(). */
+ 	ucontrol->value.integer.value[0] = mHprOffset;
+-	AudDrv_Clk_Off();
+-	AudDrv_ANA_Clk_Off();
+ #else
+ 	ucontrol->value.integer.value[0] = 2048;
+ #endif

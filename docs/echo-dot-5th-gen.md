@@ -9,7 +9,7 @@ It is [jxlarrea](https://github.com/jxlarrea)'s own port, with its own device tr
 
 ## What the image does
 
-- **A raw microphone for Kiosk Satellite.** Kiosk Satellite hears one of the three microphones as captured, with nothing removed from it. Its own echo canceller then sees the speaker's echo at a fixed delay. See [Voice](#voice) and [Volume](#volume) for the levels that work best.
+- **3-microphone beamforming compatible with software echo cancellation.** The audio HAL calibrates all three top microphones from `/proc/idme/miccal` and combines them at 96 kHz through a linear time-invariant superdirective MVDR beamformer aimed toward the front of the Dot before decimating to 16 kHz. Off-axis and rear room noise drop while the speaker-to-microphone echo path stays fixed for Kiosk Satellite's echo canceller. See [Voice](#voice) and [Volume](#volume).
 - **Its own audio driver layer, equalized for the speaker.** The image drives the TAS2764 or MAX98396 speaker amplifier and the TLV320ADC5140 or AK5704 microphone converter with an audio HAL written for this Dot. It uses none of Fire OS's audio libraries, decimates the 96 kHz microphone stream to 16 kHz through a steep anti-aliasing filter and shapes the 44 mm speaker's response with linear time-invariant filters so Kiosk Satellite's echo canceller tracks playback cleanly. See [Speaker](#speaker).
 - **Single-slot SquashFS and UBIFS storage layout.** The Dot has 512 MB of raw SLC NAND flash. The image compresses `/system` with XZ SquashFS in `system_a`, leaves headless TWRP untouched in slot B (`boot_b` and `uboot_b`) and merges `system_b` into compressed UBIFS `/data` so Kiosk Satellite and its data fit comfortably.
 - **Kiosk Satellite on first boot and in-place app updates.** Once the Dot is on Wi-Fi, the latest Kiosk Satellite release is downloaded into RAM, installed, given every permission it needs and made the device owner. Self-updates stage in `/mnt/vendor/ks-updates` in RAM (empty at rest) so update downloads do not compete with `/data` flash space.
@@ -137,11 +137,24 @@ adb shell "setprop persist.cannoli.spk_correction ''"
 
 ### Voice
 
-Kiosk Satellite hears microphone 0 as captured. The Dot has three microphones, numbered 0 to 2. To hand Kiosk Satellite another one, set it and restart the Dot:
+Microphone capture combines all three top microphones at 96 kHz using the factory sensitivity calibration stored in `/proc/idme/miccal.0` through `/proc/idme/miccal.2` and a linear time-invariant superdirective MVDR beamformer aimed toward the front of the Dot (opposite the power cord). Keeping the spatial filter fixed lets Kiosk Satellite's software echo canceller hold a steady echo model during music and voice replies while cutting off-axis and rear room noise.
+
+If the Dot sits sideways on a shelf or desk, `persist.cannoli.beam_angle` steers the horizontal look direction in degrees (`0` front, `90` left when facing the front of the Dot, `-90` right and `180` back toward the power cord):
 
 ```sh
-adb shell setprop persist.cannoli.mic 1
+adb shell setprop persist.cannoli.beam_angle 90
+adb shell setprop persist.cannoli.beam_angle 0
 ```
+
+`persist.cannoli.beamforming` picks the array mode: `1` for superdirective MVDR (used when unset), `2` for delay-and-sum, `3` for an omnidirectional 3-microphone sum and `0` to turn beamforming off and record a single raw microphone from `0` to `2` set by `persist.cannoli.mic`:
+
+```sh
+adb shell setprop persist.cannoli.beamforming 0
+adb shell setprop persist.cannoli.mic 1
+adb shell setprop persist.cannoli.beamforming 1
+```
+
+Changes apply within a second while microphone capture is running and stay across restarts and updates.
 
 ### Privacy button
 

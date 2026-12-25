@@ -12,9 +12,13 @@
  *    TI TAS2764 or Maxim MAX98396 speaker amplifier populated on the board.
  *  - Microphone capture: UL9 Capture (PCM 9) at 96 kHz 4-channel S32_LE from
  *    ETDM1_IN for either the TI TLV320ADC5140 or AKM AK5704 3-mic ADC,
- *    decimated 6:1 to 16 kHz S16_LE through a stateful 384-tap Kaiser-windowed
- *    sinc anti-aliasing filter. persist.cannoli.mic selects the primary
- *    microphone (0 to 2).
+ *    combined across all three factory-calibrated top microphones and
+ *    decimated 6:1 to 16 kHz S16_LE through a stateful 3 x 384-tap
+ *    linear time-invariant superdirective MVDR and Kaiser anti-aliasing FIR
+ *    filter bank. persist.cannoli.beamforming selects the array mode
+ *    (1 superdirective, 2 delay-and-sum, 3 omni or 0 single raw mic selected
+ *    by persist.cannoli.mic) and persist.cannoli.beam_angle steers the look
+ *    direction in degrees around the horizontal plane.
  */
 
 #define LOG_TAG "audio.cannoli"
@@ -25,8 +29,10 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -823,20 +829,92 @@ static void adev_close_output_stream(struct audio_hw_device* dev __unused,
  * mtsndcard, so opening UL9 at 16 kHz leaves GASRC0's hardware anti-aliasing
  * IIR disabled and point-samples the 96 kHz bus without filtering.
  *
- * A stateful 384-tap (64 x 6) Kaiser-windowed sinc low-pass FIR decimates each
- * active capture channel 6:1 from 96 kHz to 16 kHz once per output frame:
- *  - Passband 0 to 7.0 kHz flat within 0.04 dB with 1.99 ms linear-phase delay
- *  - Stopband 8.0 to 48.0 kHz attenuated by > 66.5 dB (-70.9 dB at 8.0 kHz),
- *    keeping speaker treble above 8 kHz from folding into the 0 to 8 kHz voice
- *    band downstream of Kiosk Satellite's 16 kHz echo reference.
+ * All three top microphones arrive sample-synchronously on UL9 channels 0 to 2
+ * (remapped identically in the AFE crossbar for both the TI TLV320ADC5140 and
+ * AKM AK5704 codecs):
+ *  - ch0 (front-right) and ch1 (front-left) form a symmetric 31.82 mm pair
+ *    above the front-firing speaker (equidistant from the internal driver).
+ *  - ch2 sits at the rear apex 15.91 mm behind the ch0-ch1 baseline (22.50 mm
+ *    from ch0 and ch1), opposite the front speaker.
+ *
+ * A stateful 3 x 384-tap spatio-temporal FIR filter bank combines the three
+ * factory-calibrated 96 kHz channels (trimmed from /proc/idme/miccal.0..2) and
+ * decimates 6:1 to 16 kHz in one linear time-invariant pass per output frame:
+ *  - Superdirective MVDR mode (persist.cannoli.beamforming=1, default) solves
+ *    the diffuse-field MVDR weights under a 0 dB minimum white-noise-gain
+ *    constraint and an internal-speaker headroom weight, giving flat 0 dB
+ *    on-axis response to 7.0 kHz, cardioid rejection of off-axis and rear room
+ *    noise and lower internal speaker echo peak than a single capsule.
+ *  - Delay-and-sum (2) and omnidirectional 3-mic sum (3) modes trade rear
+ *    rejection for +4.7 dB white-noise gain across all frequencies, while 0
+ *    selects a single raw capsule via persist.cannoli.mic (0 to 2).
+ *  - persist.cannoli.beam_angle steers the horizontal look direction in
+ *    degrees (0 front, 90 left, -90 right, 180 rear).
+ *  - Stopband 8.0 to 48.0 kHz is attenuated by > 69 dB across all azimuths,
+ *    and the filter bank stays strictly linear time-invariant during capture
+ *    so Kiosk Satellite's adaptive Kalman and GTCRN echo canceller tracks a
+ *    fixed speaker-to-beam impulse response without re-converging.
  */
-#define IN_MAX_OUT_CHANNELS 2
 #define IN_FIR_TAPS 384
 #define IN_FIR_HISTORY (IN_FIR_TAPS - IN_DECIMATE)
 #define IN_FIR_CUTOFF_HZ 7460.0
 #define IN_FIR_KAISER_BETA 6.4
+#define IN_BEAM_NFFT 4096
+#define IN_SOUND_SPEED 343.0
+#define IN_DOME_DIFFRACTION 1.084
+#define IN_LOOK_ELEV_DEG 12.0
+
+enum beam_mode {
+    BEAM_OFF = 0,
+    BEAM_SUPERDIRECTIVE = 1,
+    BEAM_DAS = 2,
+    BEAM_OMNI = 3,
+};
+
+struct cpx {
+    double r;
+    double i;
+};
+
+static inline struct cpx cpx_make(double r, double i) {
+    return (struct cpx){r, i};
+}
+static inline struct cpx cpx_conj(struct cpx a) {
+    return (struct cpx){a.r, -a.i};
+}
+static inline struct cpx cpx_add(struct cpx a, struct cpx b) {
+    return (struct cpx){a.r + b.r, a.i + b.i};
+}
+static inline struct cpx cpx_sub(struct cpx a, struct cpx b) {
+    return (struct cpx){a.r - b.r, a.i - b.i};
+}
+static inline struct cpx cpx_mul(struct cpx a, struct cpx b) {
+    return (struct cpx){a.r * b.r - a.i * b.i, a.r * b.i + a.i * b.r};
+}
+static inline struct cpx cpx_div(struct cpx a, struct cpx b) {
+    double d = b.r * b.r + b.i * b.i + 1e-30;
+    return (struct cpx){(a.r * b.r + a.i * b.i) / d, (a.i * b.r - a.r * b.i) / d};
+}
+static inline double cpx_abs2(struct cpx a) {
+    return a.r * a.r + a.i * a.i;
+}
+static inline double cpx_abs(struct cpx a) {
+    return sqrt(cpx_abs2(a));
+}
+static inline struct cpx cpx_expj(double phi) {
+    return (struct cpx){cos(phi), sin(phi)};
+}
+
+/* Effective 3-mic positions in meters around the array centroid (+X front
+ * speaker axis, +Y left), scaled for grazing diffraction over the top dome. */
+static const double kMicPos[IN_MICS][2] = {
+    {+0.005303 * IN_DOME_DIFFRACTION, -0.015910 * IN_DOME_DIFFRACTION},
+    {+0.005303 * IN_DOME_DIFFRACTION, +0.015910 * IN_DOME_DIFFRACTION},
+    {-0.010607 * IN_DOME_DIFFRACTION, 0.000000},
+};
 
 static float gMicDecimFir[IN_FIR_TAPS];
+static float gMicCal[IN_MICS] = {1.0f, 1.0f, 1.0f};
 static pthread_once_t gMicFirOnce = PTHREAD_ONCE_INIT;
 
 static double bessel_i0(double x) {
@@ -848,6 +926,55 @@ static double bessel_i0(double x) {
         if (term < 1e-12 * sum) break;
     }
     return sum;
+}
+
+static void load_factory_mic_cal(void) {
+    double raw_cal[IN_MICS];
+    double sum = 0.0;
+    bool all_valid = true;
+
+    for (unsigned int m = 0; m < IN_MICS; m++) {
+        char path[64];
+        char buf[64];
+        int fd;
+        ssize_t n;
+
+        snprintf(path, sizeof(path), "/proc/idme/miccal.%u", m);
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            all_valid = false;
+            break;
+        }
+        n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n <= 0) {
+            all_valid = false;
+            break;
+        }
+        buf[n] = '\0';
+        char* end = NULL;
+        long val = strtol(buf, &end, 10);
+        /* Factory IDME miccal values are Q2.30 linear sensitivity multipliers
+         * centered at 2^30 (1073741824 = 1.0). */
+        double gain = (double)val / (double)(1L << 30);
+        if (end == buf || !(gain >= 0.5 && gain <= 2.0)) {
+            all_valid = false;
+            break;
+        }
+        raw_cal[m] = gain;
+        sum += gain;
+    }
+
+    if (all_valid && sum > 0.0) {
+        double mean = sum / (double)IN_MICS;
+        for (unsigned int m = 0; m < IN_MICS; m++) {
+            gMicCal[m] = (float)(raw_cal[m] / mean);
+        }
+        ALOGI("loaded factory mic calibration: %.4f, %.4f, %.4f", gMicCal[0], gMicCal[1],
+              gMicCal[2]);
+    } else {
+        for (unsigned int m = 0; m < IN_MICS; m++) gMicCal[m] = 1.0f;
+    }
 }
 
 static void init_mic_decim_fir(void) {
@@ -871,6 +998,251 @@ static void init_mic_decim_fir(void) {
     for (int n = 0; n < IN_FIR_TAPS; n++) {
         gMicDecimFir[n] = (float)(taps[n] / sum);
     }
+    load_factory_mic_cal();
+}
+
+static void solve_3x3_cpx(const struct cpx A[3][3], const struct cpx d[3], struct cpx x[3]) {
+    struct cpx M[3][4];
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) M[r][c] = A[r][c];
+        M[r][3] = d[r];
+    }
+    for (int k = 0; k < 3; k++) {
+        int piv = k;
+        double best = cpx_abs2(M[k][k]);
+        for (int r = k + 1; r < 3; r++) {
+            double v = cpx_abs2(M[r][k]);
+            if (v > best) {
+                best = v;
+                piv = r;
+            }
+        }
+        if (piv != k) {
+            for (int c = k; c < 4; c++) {
+                struct cpx tmp = M[k][c];
+                M[k][c] = M[piv][c];
+                M[piv][c] = tmp;
+            }
+        }
+        for (int r = k + 1; r < 3; r++) {
+            struct cpx f = cpx_div(M[r][k], M[k][k]);
+            for (int c = k; c < 4; c++) {
+                M[r][c] = cpx_sub(M[r][c], cpx_mul(f, M[k][c]));
+            }
+        }
+    }
+    for (int r = 2; r >= 0; r--) {
+        struct cpx s = M[r][3];
+        for (int c = r + 1; c < 3; c++) {
+            s = cpx_sub(s, cpx_mul(M[r][c], x[c]));
+        }
+        x[r] = cpx_div(s, M[r][r]);
+    }
+}
+
+static void build_beam_fir(enum beam_mode mode, int angle_deg, unsigned int single_mic,
+                           float out_fir[IN_MICS][IN_FIR_TAPS]) {
+    memset(out_fir, 0, IN_MICS * IN_FIR_TAPS * sizeof(float));
+
+    if (mode == BEAM_OFF) {
+        memcpy(out_fir[single_mic % IN_MICS], gMicDecimFir, sizeof(gMicDecimFir));
+        return;
+    }
+    if (mode == BEAM_OMNI) {
+        for (unsigned int m = 0; m < IN_MICS; m++) {
+            for (int t = 0; t < IN_FIR_TAPS; t++) {
+                out_fir[m][t] = gMicDecimFir[t] * (1.0f / 3.0f);
+            }
+        }
+        return;
+    }
+
+    const int nbins = IN_BEAM_NFFT / 2 + 1;
+    struct cpx* wstar = calloc((size_t)IN_MICS * (size_t)nbins, sizeof(*wstar));
+    if (!wstar) {
+        for (unsigned int m = 0; m < IN_MICS; m++) {
+            for (int t = 0; t < IN_FIR_TAPS; t++) {
+                out_fir[m][t] = gMicDecimFir[t] * (1.0f / 3.0f);
+            }
+        }
+        return;
+    }
+
+    const double max_norm2 = (mode == BEAM_DAS) ? 0.34 : 1.00;
+    const double spk_weight = (mode == BEAM_DAS) ? 0.00 : 0.10;
+    const double az = (double)angle_deg * M_PI / 180.0;
+    const double el = IN_LOOK_ELEV_DEG * M_PI / 180.0;
+    const double ux = cos(el) * cos(az);
+    const double uy = cos(el) * sin(az);
+    const double tau_spk[IN_MICS] = {0.0, 0.0, 7.15 / (double)IN_HW_RATE};
+    const double amp_spk[IN_MICS] = {1.0, 1.0, 0.586};
+    double tau[IN_MICS];
+
+    for (unsigned int m = 0; m < IN_MICS; m++) {
+        tau[m] = -(kMicPos[m][0] * ux + kMicPos[m][1] * uy) / IN_SOUND_SPEED;
+    }
+
+    for (int k = 0; k < nbins; k++) {
+        double f = (double)k * (double)IN_HW_RATE / (double)IN_BEAM_NFFT;
+        if (f > IN_FIR_CUTOFF_HZ) continue;
+        if (k == 0 || f < 50.0) {
+            for (unsigned int m = 0; m < IN_MICS; m++) {
+                wstar[m * nbins + k] = cpx_make(1.0 / 3.0, 0.0);
+            }
+            continue;
+        }
+
+        double w = 2.0 * M_PI * f;
+        struct cpx d[IN_MICS];
+        struct cpx d_spk[IN_MICS];
+        for (unsigned int m = 0; m < IN_MICS; m++) {
+            d[m] = cpx_expj(-w * tau[m]);
+            struct cpx es = cpx_expj(-w * tau_spk[m]);
+            d_spk[m] = cpx_make(amp_spk[m] * es.r, amp_spk[m] * es.i);
+        }
+
+        double target_norm2 = max_norm2;
+        if (f < 300.0) {
+            double u = (f - 50.0) / (300.0 - 50.0);
+            if (u < 0.0) u = 0.0;
+            u = u * u * (3.0 - 2.0 * u);
+            target_norm2 = (1.0 / 3.0) + u * (max_norm2 - (1.0 / 3.0));
+        }
+
+        struct cpx gamma0[3][3];
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                double dx = kMicPos[i][0] - kMicPos[j][0];
+                double dy = kMicPos[i][1] - kMicPos[j][1];
+                double kd = w * sqrt(dx * dx + dy * dy) / IN_SOUND_SPEED;
+                double s3d = kd < 1e-8 ? 1.0 : sin(kd) / kd;
+                double j0 = 1.0;
+                double term = 1.0;
+                for (int r = 1; r < 16; r++) {
+                    term *= -(kd * kd) / (4.0 * (double)r * (double)r);
+                    j0 += term;
+                }
+                struct cpx spk_cov = cpx_mul(d_spk[i], cpx_conj(d_spk[j]));
+                gamma0[i][j] = cpx_make(0.5 * (s3d + j0) + spk_weight * spk_cov.r,
+                                        spk_weight * spk_cov.i);
+            }
+        }
+
+        double lo = 1e-5;
+        double hi = 100.0;
+        struct cpx wm[3] = {cpx_make(1.0 / 3.0, 0.0), cpx_make(1.0 / 3.0, 0.0),
+                            cpx_make(1.0 / 3.0, 0.0)};
+        for (int iter = 0; iter < 32; iter++) {
+            double reg = (iter == 0) ? lo : 0.5 * (lo + hi);
+            struct cpx G[3][3];
+            struct cpx ginv_d[3];
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 3; j++) {
+                    G[i][j] = gamma0[i][j];
+                    if (i == j) G[i][j].r += reg;
+                }
+            }
+            solve_3x3_cpx(G, d, ginv_d);
+            struct cpx denom = cpx_make(0.0, 0.0);
+            for (int m = 0; m < 3; m++) {
+                denom = cpx_add(denom, cpx_mul(cpx_conj(d[m]), ginv_d[m]));
+            }
+            double norm2 = 0.0;
+            for (int m = 0; m < 3; m++) {
+                wm[m] = cpx_div(ginv_d[m], denom);
+                norm2 += cpx_abs2(wm[m]);
+            }
+            if (iter == 0 && norm2 <= target_norm2) break;
+            if (norm2 > target_norm2) {
+                lo = reg;
+            } else {
+                hi = reg;
+            }
+        }
+
+        double bin_hz = (double)IN_HW_RATE / (double)IN_BEAM_NFFT;
+        double edge = (fabs(f - IN_FIR_CUTOFF_HZ) < 0.5 * bin_hz) ? 0.5 : 1.0;
+        for (unsigned int m = 0; m < IN_MICS; m++) {
+            wstar[m * nbins + k] = cpx_make(edge * wm[m].r, -edge * wm[m].i);
+        }
+    }
+
+    const double tap_span = (double)(IN_FIR_TAPS - 1);
+    const double center = 0.5 * tap_span;
+    const double kaiser_denom = bessel_i0(IN_FIR_KAISER_BETA);
+    const int k_max = (int)ceil(IN_FIR_CUTOFF_HZ * (double)IN_BEAM_NFFT / (double)IN_HW_RATE) + 2;
+
+    for (unsigned int m = 0; m < IN_MICS; m++) {
+        const struct cpx* ws = wstar + m * nbins;
+        for (int n = 0; n < IN_FIR_TAPS; n++) {
+            double u = 2.0 * (double)n / tap_span - 1.0;
+            double rad = 1.0 - u * u;
+            double win = bessel_i0(IN_FIR_KAISER_BETA * sqrt(rad > 0.0 ? rad : 0.0)) / kaiser_denom;
+            double mp = (double)n - center;
+            double acc = ws[0].r;
+            for (int k = 1; k <= k_max && k < IN_BEAM_NFFT / 2; k++) {
+                double ang = 2.0 * M_PI * (double)k * mp / (double)IN_BEAM_NFFT;
+                acc += 2.0 * (ws[k].r * cos(ang) + ws[k].i * sin(ang));
+            }
+            out_fir[m][n] = (float)((acc / (double)IN_BEAM_NFFT) * win);
+        }
+    }
+    free(wstar);
+
+    /* Normalize on-axis magnitude at 1 kHz to unity (0.00 dB). */
+    double w1k = 2.0 * M_PI * 1000.0;
+    struct cpx h1k = cpx_make(0.0, 0.0);
+    for (unsigned int m = 0; m < IN_MICS; m++) {
+        struct cpx dm = cpx_expj(-w1k * tau[m]);
+        struct cpx fm = cpx_make(0.0, 0.0);
+        for (int t = 0; t < IN_FIR_TAPS; t++) {
+            struct cpx ej = cpx_expj(w1k * (double)t / (double)IN_HW_RATE);
+            fm.r += (double)out_fir[m][t] * ej.r;
+            fm.i += (double)out_fir[m][t] * ej.i;
+        }
+        h1k = cpx_add(h1k, cpx_mul(dm, fm));
+    }
+    double mag1k = cpx_abs(h1k);
+    if (mag1k > 1e-6) {
+        float scale = (float)(1.0 / mag1k);
+        for (unsigned int m = 0; m < IN_MICS; m++) {
+            for (int t = 0; t < IN_FIR_TAPS; t++) {
+                out_fir[m][t] *= scale;
+            }
+        }
+    }
+}
+
+static enum beam_mode parse_beam_mode(const char* prop) {
+    if (!prop[0] || !strcmp(prop, "1") || !strcasecmp(prop, "on") ||
+        !strcasecmp(prop, "superdirective") || !strcasecmp(prop, "mvdr")) {
+        return BEAM_SUPERDIRECTIVE;
+    }
+    if (!strcmp(prop, "2") || !strcasecmp(prop, "das")) {
+        return BEAM_DAS;
+    }
+    if (!strcmp(prop, "3") || !strcasecmp(prop, "omni")) {
+        return BEAM_OMNI;
+    }
+    if (!strcmp(prop, "0") || !strcasecmp(prop, "off")) {
+        return BEAM_OFF;
+    }
+    ALOGW("unknown persist.cannoli.beamforming \"%s\", using superdirective", prop);
+    return BEAM_SUPERDIRECTIVE;
+}
+
+static const char* beam_mode_name(enum beam_mode mode) {
+    switch (mode) {
+        case BEAM_OFF:
+            return "off";
+        case BEAM_SUPERDIRECTIVE:
+            return "superdirective";
+        case BEAM_DAS:
+            return "das";
+        case BEAM_OMNI:
+            return "omni";
+    }
+    return "superdirective";
 }
 
 struct cannoli_stream_in {
@@ -880,12 +1252,41 @@ struct cannoli_stream_in {
     struct pcm* pcm;
     unsigned int channels;
     unsigned int mic;
+    enum beam_mode beam_mode;
+    int beam_angle;
+    bool beam_loaded;
+    size_t check_frames;
+    float beam_fir[IN_MICS][IN_FIR_TAPS];
     int32_t* raw;
-    float* fir_buf[IN_MAX_OUT_CHANNELS];
+    float* mic_buf[IN_MICS];
     size_t raw_hw_frames;
     bool fir_primed;
     uint64_t frames_read;
 };
+
+static void mic_beam_load(struct cannoli_stream_in* in, bool force) {
+    char prop[PROPERTY_VALUE_MAX];
+    property_get("persist.cannoli.beamforming", prop, "");
+    enum beam_mode mode = parse_beam_mode(prop);
+    int raw_mic = property_get_int32("persist.cannoli.mic", 0);
+    unsigned int mic = (unsigned int)((raw_mic % (int)IN_MICS + (int)IN_MICS) % (int)IN_MICS);
+    int angle = property_get_int32("persist.cannoli.beam_angle", 0) % 360;
+    if (angle > 180) angle -= 360;
+    if (angle <= -180) angle += 360;
+
+    if (!force && in->beam_loaded && mode == in->beam_mode && angle == in->beam_angle &&
+        mic == in->mic) {
+        return;
+    }
+
+    in->beam_mode = mode;
+    in->beam_angle = angle;
+    in->mic = mic;
+    in->beam_loaded = true;
+    build_beam_fir(mode, angle, mic, in->beam_fir);
+    ALOGI("microphone capture: beamforming=%s angle=%ddeg mic=%u", beam_mode_name(mode), angle,
+          mic);
+}
 
 #define IN(s) ((struct cannoli_stream_in*)(s))
 
@@ -969,31 +1370,77 @@ static int in_set_gain(struct audio_stream_in* stream __unused, float gain __unu
     return 0;
 }
 
-static void decimate_channel_fir(float* work, const int32_t* raw, size_t hw_frames,
-                                 size_t out_frames, unsigned int mic_ch, bool prime,
-                                 int16_t* dst, unsigned int dst_stride) {
-    if (prime) {
-        float first = (float)(raw[mic_ch] >> 16);
-        for (size_t k = 0; k < IN_FIR_HISTORY; k++) {
-            work[k] = first;
+static void prepare_mic_buffers(struct cannoli_stream_in* in, size_t hw_frames, bool prime) {
+    for (unsigned int m = 0; m < IN_MICS; m++) {
+        float cal = gMicCal[m];
+        float* work = in->mic_buf[m];
+        if (prime) {
+            float first = (float)(in->raw[m] >> 16) * cal;
+            for (size_t k = 0; k < IN_FIR_HISTORY; k++) {
+                work[k] = first;
+            }
+        }
+        float* cur = work + IN_FIR_HISTORY;
+        for (size_t k = 0; k < hw_frames; k++) {
+            cur[k] = (float)(in->raw[k * IN_HW_CHANNELS + m] >> 16) * cal;
         }
     }
-    float* cur = work + IN_FIR_HISTORY;
-    for (size_t k = 0; k < hw_frames; k++) {
-        cur[k] = (float)(raw[k * IN_HW_CHANNELS + mic_ch] >> 16);
-    }
+}
+
+static void decimate_single_fir(const float* work, const float* fir, size_t out_frames,
+                                int16_t* dst, unsigned int dst_stride) {
     for (size_t i = 0; i < out_frames; i++) {
         const float* p = work + i * IN_DECIMATE;
         float acc = 0.0f;
         for (size_t t = 0; t < IN_FIR_TAPS; t++) {
-            acc += p[t] * gMicDecimFir[t];
+            acc += p[t] * fir[t];
         }
         long v = lrintf(acc);
         if (v > 32767) v = 32767;
         if (v < -32768) v = -32768;
         dst[i * dst_stride] = (int16_t)v;
     }
-    memmove(work, work + hw_frames, IN_FIR_HISTORY * sizeof(float));
+}
+
+static void decimate_beam_fir(struct cannoli_stream_in* in, size_t out_frames, int16_t* dst,
+                              unsigned int dst_stride) {
+    if (in->beam_mode == BEAM_OFF) {
+        unsigned int m = in->mic % IN_MICS;
+        decimate_single_fir(in->mic_buf[m], gMicDecimFir, out_frames, dst, dst_stride);
+        return;
+    }
+
+    const float* w0 = in->mic_buf[0];
+    const float* w1 = in->mic_buf[1];
+    const float* w2 = in->mic_buf[2];
+    const float* f0 = in->beam_fir[0];
+    const float* f1 = in->beam_fir[1];
+    const float* f2 = in->beam_fir[2];
+
+    for (size_t i = 0; i < out_frames; i++) {
+        size_t base = i * IN_DECIMATE;
+        const float* p0 = w0 + base;
+        const float* p1 = w1 + base;
+        const float* p2 = w2 + base;
+        float acc0 = 0.0f;
+        float acc1 = 0.0f;
+        float acc2 = 0.0f;
+        for (size_t t = 0; t < IN_FIR_TAPS; t++) {
+            acc0 += p0[t] * f0[t];
+            acc1 += p1[t] * f1[t];
+            acc2 += p2[t] * f2[t];
+        }
+        long v = lrintf(acc0 + acc1 + acc2);
+        if (v > 32767) v = 32767;
+        if (v < -32768) v = -32768;
+        dst[i * dst_stride] = (int16_t)v;
+    }
+}
+
+static void advance_mic_buffers(struct cannoli_stream_in* in, size_t hw_frames) {
+    for (unsigned int m = 0; m < IN_MICS; m++) {
+        memmove(in->mic_buf[m], in->mic_buf[m] + hw_frames, IN_FIR_HISTORY * sizeof(float));
+    }
 }
 
 static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t bytes) {
@@ -1009,6 +1456,8 @@ static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t byte
     if (!in->pcm) {
         struct pcm_config config = kInConfig;
         in->fir_primed = false;
+        in->check_frames = 0;
+        mic_beam_load(in, false);
         in->pcm = pcm_open(CARD, PCM_MICS, PCM_IN | PCM_MONOTONIC, &config);
         if (!in->pcm || !pcm_is_ready(in->pcm)) {
             ALOGE("cannot open microphone PCM %d: %s", PCM_MICS,
@@ -1017,15 +1466,21 @@ static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t byte
             in->pcm = NULL;
             ret = -ENODEV;
         }
+    } else {
+        in->check_frames += out_frames;
+        if (in->check_frames >= IN_RATE) {
+            in->check_frames = 0;
+            mic_beam_load(in, false);
+        }
     }
     if (in->pcm && hw_frames > in->raw_hw_frames) {
         int32_t* raw = realloc(in->raw, hw_frames * IN_HW_CHANNELS * sizeof(int32_t));
         bool ok = raw != NULL;
         if (raw) in->raw = raw;
-        for (unsigned int c = 0; c < in->channels && ok; c++) {
-            float* fb = realloc(in->fir_buf[c], (IN_FIR_HISTORY + hw_frames) * sizeof(float));
-            if (fb) {
-                in->fir_buf[c] = fb;
+        for (unsigned int m = 0; m < IN_MICS && ok; m++) {
+            float* mb = realloc(in->mic_buf[m], (IN_FIR_HISTORY + hw_frames) * sizeof(float));
+            if (mb) {
+                in->mic_buf[m] = mb;
             } else {
                 ok = false;
             }
@@ -1041,12 +1496,14 @@ static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t byte
         if (ret != 0) ALOGW("microphone read failed: %s", pcm_get_error(in->pcm));
     }
     if (ret == 0 && !in->adev->mic_muted) {
-        unsigned int mics[IN_MAX_OUT_CHANNELS] = {in->mic, (in->mic + 1) % IN_MICS};
-        bool prime = !in->fir_primed;
-        for (unsigned int c = 0; c < in->channels; c++) {
-            decimate_channel_fir(in->fir_buf[c], in->raw, hw_frames, out_frames, mics[c], prime,
-                                 dst + c, in->channels);
+        prepare_mic_buffers(in, hw_frames, !in->fir_primed);
+        decimate_beam_fir(in, out_frames, dst, in->channels);
+        if (in->channels == 2) {
+            unsigned int aux_mic =
+                (in->beam_mode == BEAM_OFF) ? ((in->mic + 1) % IN_MICS) : (IN_MICS - 1);
+            decimate_single_fir(in->mic_buf[aux_mic], gMicDecimFir, out_frames, dst + 1, 2);
         }
+        advance_mic_buffers(in, hw_frames);
         in->fir_primed = true;
     } else {
         in->fir_primed = false;
@@ -1102,7 +1559,7 @@ static int adev_open_input_stream(struct audio_hw_device* dev, audio_io_handle_t
     pthread_mutex_init(&in->lock, NULL);
     in->adev = (struct cannoli_device*)dev;
     in->channels = channels;
-    in->mic = (unsigned int)property_get_int32("persist.cannoli.mic", 0) % IN_MICS;
+    mic_beam_load(in, true);
 
     struct audio_stream_in* s = &in->stream;
     s->common.get_sample_rate = in_get_sample_rate;
@@ -1131,8 +1588,8 @@ static void adev_close_input_stream(struct audio_hw_device* dev __unused,
                                     struct audio_stream_in* stream) {
     struct cannoli_stream_in* in = IN(stream);
     in_standby(&stream->common);
-    for (unsigned int c = 0; c < IN_MAX_OUT_CHANNELS; c++) {
-        free(in->fir_buf[c]);
+    for (unsigned int m = 0; m < IN_MICS; m++) {
+        free(in->mic_buf[m]);
     }
     free(in->raw);
     free(stream);

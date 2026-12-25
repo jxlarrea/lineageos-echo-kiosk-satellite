@@ -1,0 +1,40 @@
+arm: dma-mapping: Flush CPU caches in arch_dma_prep_coherent
+
+Linux 5.4's ION system heap prepares non-cached (write-combined) allocations
+from GFP_HIGHUSER | __GFP_ZERO pages by calling arch_dma_prep_coherent(). On
+32-bit ARM, ARCH_HAS_DMA_PREP_COHERENT is not selected, leaving
+arch_dma_prep_coherent() as a no-op while dirty zeroed cache lines from the
+kernel linear mapping remain in L1/L2 cache. When mediaswcodec writes decoded
+audio (such as c2.android.mp3.decoder decoding short chimes into fresh boot-time
+ION pages) through its write-combined mapping, later cache evictions overwrite
+64-byte slices of the decoded PCM in DRAM with zeros.
+
+Select ARCH_HAS_DMA_PREP_COHERENT on MMU ARM builds and flush the kernel mapping
+through __dma_clear_buffer(..., NORMAL), matching upstream Linux 5.8.
+
+diff --git a/arch/arm/Kconfig b/arch/arm/Kconfig
+--- a/arch/arm/Kconfig
++++ b/arch/arm/Kconfig
+@@ -8,6 +8,7 @@ config ARM
+ 	select ARCH_HAS_DEBUG_VIRTUAL if MMU
+ 	select ARCH_HAS_DEVMEM_IS_ALLOWED
+ 	select ARCH_HAS_DMA_COHERENT_TO_PFN if SWIOTLB
++	select ARCH_HAS_DMA_PREP_COHERENT if MMU
+ 	select ARCH_HAS_DMA_WRITE_COMBINE if !ARM_DMA_MEM_BUFFERABLE
+ 	select ARCH_HAS_ELF_RANDOMIZE
+ 	select ARCH_HAS_FORTIFY_SOURCE
+diff --git a/arch/arm/mm/dma-mapping.c b/arch/arm/mm/dma-mapping.c
+--- a/arch/arm/mm/dma-mapping.c
++++ b/arch/arm/mm/dma-mapping.c
+@@ -293,6 +293,11 @@ static void __dma_clear_buffer(struct page *page, size_t size, int coherent_flag
+ 	}
+ }
+ 
++void arch_dma_prep_coherent(struct page *page, size_t size)
++{
++	__dma_clear_buffer(page, size, NORMAL);
++}
++
+ /*
+  * Allocate a DMA buffer for 'dev' of size 'size' using the
+  * specified gfp mask.  Note that 'size' must be page aligned.

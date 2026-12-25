@@ -12,8 +12,9 @@
  *    TI TAS2764 or Maxim MAX98396 speaker amplifier populated on the board.
  *  - Microphone capture: UL9 Capture (PCM 9) at 96 kHz 4-channel S32_LE from
  *    ETDM1_IN for either the TI TLV320ADC5140 or AKM AK5704 3-mic ADC,
- *    decimated 6:1 to 16 kHz S16_LE for Android. persist.cannoli.mic selects
- *    the primary microphone (0 to 2).
+ *    decimated 6:1 to 16 kHz S16_LE through a stateful 384-tap Kaiser-windowed
+ *    sinc anti-aliasing filter. persist.cannoli.mic selects the primary
+ *    microphone (0 to 2).
  */
 
 #define LOG_TAG "audio.cannoli"
@@ -286,25 +287,26 @@ struct cannoli_device {
 /* Speaker tuning --------------------------------------------------------- */
 
 /*
- * Speaker equalizer for the Echo Dot (5th gen)'s 44 mm full-range driver and
- * spherical fabric shell, fitted to a 30 cm on-axis sweep:
+ * Linear time-invariant speaker equalizer for the Echo Dot (5th gen)'s 44 mm
+ * full-range driver and spherical fabric shell, fitted to a 30 cm on-axis
+ * sweep:
  *
  *  - A 2nd order high-pass at 68 Hz (Q 0.85, persist.cannoli.spk_hpf_hz) keeps
  *    sub-bass the small cone cannot radiate from bottoming it out at full
  *    volume.
- *  - Five peak filters from 620 Hz to 8.72 kHz fill the lower-midrange dip
- *    around 620 Hz, take 12 dB out of the broad 1.5 to 4 kHz cone breakup
- *    hump, restore treble softened by the fabric grille around 5.7 kHz and cut
- *    the narrow metallic dome breakup peak at 8.72 kHz.
- *  - A low shelf of +8 dB at 175 Hz follows the bass level. Quiet playback
- *    gets the full warmth below 200 Hz while loud bass fades the lift out
- *    above persist.cannoli.spk_bass_limit_db (-8 dBFS unless set) without
- *    running a fast multiband compressor that would disturb Kiosk Satellite's
- *    echo canceller.
+ *  - Six fixed biquads shape the tonal balance: a +5.5 dB low shelf at 175 Hz
+ *    for warmth below 200 Hz, +4.4 dB at 620 Hz to fill the lower-midrange
+ *    valley, -2.8 dB at 1.62 kHz and -12 dB at 3.16 kHz to take out the broad
+ *    cone breakup hump, +4.5 dB at 5.7 kHz to restore treble softened by the
+ *    fabric grille and -7.7 dB at 8.72 kHz to cut the narrow dome breakup peak.
+ *  - Every stage stays strictly linear and time-invariant (no per-beat gain
+ *    follower and no soft-clipper nonlinearity) so Kiosk Satellite's adaptive
+ *    Kalman and GTCRN echo canceller models the speaker path cleanly during
+ *    bass-heavy music.
  *  - Digital headroom (t->pad) scales the equalized output by the combined
- *    0 dBFS filter peak plus 0.5 dB of transient margin while keeping the
- *    TAS2764 or MAX98396 output stage at Fire OS's 12.2 V PVDD rail ceiling,
- *    so full-scale chimes never clip the Class-D H-bridge at 100% volume.
+ *    filter peak plus 0.5 dB of transient margin while keeping the TAS2764 or
+ *    MAX98396 output stage at Fire OS's 12.2 V PVDD rail ceiling, so full-scale
+ *    chimes and bass drops never clip digitally or hit the H-bridge rail.
  *
  * persist.cannoli.spk_correction replaces all six filters with up to eight of
  * its own as "hz:dB:Q,..." (optional l or h prefix for a shelf) and 0 turns
@@ -314,12 +316,8 @@ struct cannoli_device {
 #define SPK_CORRECTION_MAX 8
 #define SPK_DEFAULT_HPF_HZ 68
 #define SPK_HPF_Q 0.85f
-#define SPK_BASS_LIMIT_DEFAULT_DB (-8)
-#define SPK_BASS_ATTACK_MS 5.0f
-#define SPK_BASS_RELEASE_MS 200.0f
 #define SPK_PEAK_STEPS 120
 #define SPK_TRANSIENT_HEADROOM 1.06f /* ~0.5 dB margin for step transients */
-#define SPK_SOFT_CLIP_KNEE 0.94f     /* -0.54 dBFS smooth ceiling guard */
 #define SPK_GAIN_MIN_DB (-12)
 #define SPK_GAIN_MAX_DB 4
 #define SPK_IDLE_ZERO_FLUSH_PERIODS 64
@@ -335,7 +333,7 @@ struct tone_filter {
 };
 
 static const struct tone_filter kSpeakerCorrection[] = {
-    {'l', 175.0f, 8.0f, 0.7071f},
+    {'l', 175.0f, 5.5f, 0.7071f},
     {'p', 620.0f, 4.4f, 0.7f},
     {'p', 1620.0f, -2.8f, 1.3f},
     {'p', 3160.0f, -12.0f, 1.7f},
@@ -347,20 +345,11 @@ struct speaker_tuning {
     bool loaded;
     bool hpf_on;
     struct biquad hpf;
-    bool bass_dynamic;
-    struct biquad bass_shelf;
-    struct biquad bass_detect;
-    float bass_full;
-    float bass_limit;
-    float bass_env;
-    float bass_attack;
-    float bass_release;
     struct biquad correction[SPK_CORRECTION_MAX];
     int correction_count;
     float pad;
     float pad_db;
     int hpf_hz;
-    int bass_limit_db;
     int gain_db;
     char correction_prop[PROPERTY_VALUE_MAX];
     unsigned int zero_periods;
@@ -376,21 +365,6 @@ static void biquad_highpass(struct biquad* bq, float rate, float hz, float q) {
 
     bq->b0 = (1.0f + cosw) / 2.0f / a0;
     bq->b1 = -(1.0f + cosw) / a0;
-    bq->b2 = bq->b0;
-    bq->a1 = -2.0f * cosw / a0;
-    bq->a2 = (1.0f - alpha) / a0;
-    bq->z1 = 0.0f;
-    bq->z2 = 0.0f;
-}
-
-static void biquad_lowpass(struct biquad* bq, float rate, float hz, float q) {
-    float w0 = 2.0f * (float)M_PI * hz / rate;
-    float cosw = cosf(w0);
-    float alpha = sinf(w0) / (2.0f * q);
-    float a0 = 1.0f + alpha;
-
-    bq->b0 = (1.0f - cosw) / 2.0f / a0;
-    bq->b1 = (1.0f - cosw) / a0;
     bq->b2 = bq->b0;
     bq->a1 = -2.0f * cosw / a0;
     bq->a2 = (1.0f - alpha) / a0;
@@ -431,22 +405,14 @@ static void biquad_shelf(struct biquad* bq, float rate, float hz, float q, float
     bq->z2 = 0.0f;
 }
 
-static void biquad_complex_gain(const struct biquad* bq, float w, float* out_re, float* out_im) {
+static float biquad_gain(const struct biquad* bq, float w) {
     float c1 = cosf(w), s1 = sinf(w), c2 = cosf(2.0f * w), s2 = sinf(2.0f * w);
     float nr = bq->b0 + bq->b1 * c1 + bq->b2 * c2;
-    float ni = -(bq->b1 * s1 + bq->b2 * s2);
+    float ni = bq->b1 * s1 + bq->b2 * s2;
     float dr = 1.0f + bq->a1 * c1 + bq->a2 * c2;
-    float di = -(bq->a1 * s1 + bq->a2 * s2);
-    float den = dr * dr + di * di;
+    float di = bq->a1 * s1 + bq->a2 * s2;
 
-    *out_re = (nr * dr + ni * di) / den;
-    *out_im = (ni * dr - nr * di) / den;
-}
-
-static float biquad_gain(const struct biquad* bq, float w) {
-    float re, im;
-    biquad_complex_gain(bq, w, &re, &im);
-    return sqrtf(re * re + im * im);
+    return sqrtf((nr * nr + ni * ni) / (dr * dr + di * di));
 }
 
 static inline float biquad_run(struct biquad* sections, int count, float x) {
@@ -458,23 +424,6 @@ static inline float biquad_run(struct biquad* sections, int count, float x) {
         x = y;
     }
     return x;
-}
-
-static inline float speaker_bass_lift(struct speaker_tuning* t, float x) {
-    float level = fabsf(biquad_run(&t->bass_detect, 1, x));
-    float lifted = biquad_run(&t->bass_shelf, 1, x);
-    float env, boost = t->bass_full;
-
-    t->bass_env += (level - t->bass_env) * (level > t->bass_env ? t->bass_attack : t->bass_release);
-    env = t->bass_env;
-    /* Catch sudden full-scale bass attacks on the first half-cycle without
-     * adding steady-state ripple (2 / pi = 0.6366 is a sine's mean/peak). */
-    if (level * 0.6366f > env) env = level * 0.6366f;
-    if (env * boost > t->bass_limit) {
-        boost = t->bass_limit / env;
-        if (boost < 1.0f) boost = 1.0f;
-    }
-    return x + (lifted - x) * (boost - 1.0f) / (t->bass_full - 1.0f);
 }
 
 static int parse_tone_filters(const char* value, struct tone_filter* filters, int max, float rate) {
@@ -515,8 +464,6 @@ static int speaker_gain_db(void) {
 
 static bool speaker_tuning_load(struct speaker_tuning* t, bool force) {
     int hpf_hz = property_get_int32("persist.cannoli.spk_hpf_hz", SPK_DEFAULT_HPF_HZ);
-    int bass_limit_db =
-        property_get_int32("persist.cannoli.spk_bass_limit_db", SPK_BASS_LIMIT_DEFAULT_DB);
     int gain_db = speaker_gain_db();
     char correction[PROPERTY_VALUE_MAX];
     struct tone_filter filters[SPK_CORRECTION_MAX];
@@ -526,16 +473,13 @@ static bool speaker_tuning_load(struct speaker_tuning* t, bool force) {
     property_get("persist.cannoli.spk_correction", correction, "");
     if (hpf_hz < 0) hpf_hz = 0;
     if (hpf_hz > 400) hpf_hz = 400;
-    if (bass_limit_db < -40) bass_limit_db = -40;
-    if (bass_limit_db > 0) bass_limit_db = 0;
 
-    if (!force && t->loaded && hpf_hz == t->hpf_hz && bass_limit_db == t->bass_limit_db &&
-        gain_db == t->gain_db && !strcmp(correction, t->correction_prop)) {
+    if (!force && t->loaded && hpf_hz == t->hpf_hz && gain_db == t->gain_db &&
+        !strcmp(correction, t->correction_prop)) {
         return false;
     }
 
     bool filter_changed = force || !t->loaded || hpf_hz != t->hpf_hz ||
-                          bass_limit_db != t->bass_limit_db ||
                           strcmp(correction, t->correction_prop) != 0;
 
     if (filter_changed) {
@@ -559,25 +503,6 @@ static bool speaker_tuning_load(struct speaker_tuning* t, bool force) {
             biquad_highpass(&t->hpf, OUT_RATE, (float)hpf_hz, SPK_HPF_Q);
         }
 
-        t->bass_dynamic = false;
-        for (int i = 0; i < count; i++) {
-            float detect_hz = filters[i].hz * 2.0f;
-            if (filters[i].type != 'l' || filters[i].db < 0.5f) continue;
-            if (detect_hz > OUT_RATE / 4.0f) detect_hz = OUT_RATE / 4.0f;
-            biquad_shelf(&t->bass_shelf, OUT_RATE, filters[i].hz, filters[i].q, filters[i].db,
-                         false);
-            biquad_lowpass(&t->bass_detect, OUT_RATE, detect_hz, 0.7071f);
-            t->bass_full = powf(10.0f, filters[i].db / 20.0f);
-            t->bass_limit = powf(10.0f, bass_limit_db / 20.0f);
-            t->bass_attack = 1.0f - expf(-1.0f / (SPK_BASS_ATTACK_MS / 1000.0f * OUT_RATE));
-            t->bass_release = 1.0f - expf(-1.0f / (SPK_BASS_RELEASE_MS / 1000.0f * OUT_RATE));
-            t->bass_env = 0.0f;
-            t->bass_dynamic = true;
-            memmove(&filters[i], &filters[i + 1], (count - i - 1) * sizeof(filters[0]));
-            count--;
-            break;
-        }
-
         for (int i = 0; i < count; i++) {
             if (filters[i].type == 'p') {
                 biquad_peak(&t->correction[i], OUT_RATE, filters[i].hz, filters[i].q,
@@ -591,28 +516,13 @@ static bool speaker_tuning_load(struct speaker_tuning* t, bool force) {
 
         for (int n = 0; n <= SPK_PEAK_STEPS; n++) {
             float w = 2.0f * (float)M_PI * 20.0f * powf(2.0f, n / 12.0f) / OUT_RATE;
-            float gh = 1.0f, g;
+            float g = 1.0f;
             if (w >= (float)M_PI) break;
-            if (t->hpf_on) gh = biquad_gain(&t->hpf, w);
-            g = gh;
+            if (t->hpf_on) g = biquad_gain(&t->hpf, w);
             for (int i = 0; i < count; i++) g *= biquad_gain(&t->correction[i], w);
-            if (t->bass_dynamic) {
-                float env0 = (2.0f / (float)M_PI) * biquad_gain(&t->bass_detect, w) * gh;
-                float boost = t->bass_full;
-                float sr, si, alpha, dr, di;
-                if (env0 * boost > t->bass_limit) {
-                    boost = env0 > 1e-6f ? t->bass_limit / env0 : 1.0f;
-                    if (boost < 1.0f) boost = 1.0f;
-                }
-                alpha = (boost - 1.0f) / (t->bass_full - 1.0f);
-                biquad_complex_gain(&t->bass_shelf, w, &sr, &si);
-                dr = 1.0f + (sr - 1.0f) * alpha;
-                di = si * alpha;
-                g *= sqrtf(dr * dr + di * di);
-            }
             if (g > peak) peak = g;
         }
-        if (t->correction_count > 0 || t->bass_dynamic || t->hpf_on) {
+        if (t->correction_count > 0 || t->hpf_on) {
             float needed = peak > 1.0f ? peak * SPK_TRANSIENT_HEADROOM : 1.0f;
             t->pad = 1.0f / needed;
             t->pad_db = 20.0f * log10f(needed);
@@ -625,12 +535,11 @@ static bool speaker_tuning_load(struct speaker_tuning* t, bool force) {
 
     t->loaded = true;
     t->hpf_hz = hpf_hz;
-    t->bass_limit_db = bass_limit_db;
     t->gain_db = gain_db;
     strlcpy(t->correction_prop, correction, sizeof(t->correction_prop));
     apply_speaker_gain(gain_db);
-    ALOGI("speaker tuning: hpf=%dHz filters=%d dynamic_bass=%d limit=%ddB pad=%.1fdB gain=%+ddB",
-          hpf_hz, t->correction_count, t->bass_dynamic ? 1 : 0, bass_limit_db, t->pad_db, gain_db);
+    ALOGI("speaker tuning: hpf=%dHz filters=%d pad=%.1fdB gain=%+ddB", hpf_hz, t->correction_count,
+          t->pad_db, gain_db);
     return true;
 }
 
@@ -649,18 +558,14 @@ static bool buffer_is_zero(const void* buffer, size_t bytes) {
 
 static void speaker_tuning_reset_state(struct speaker_tuning* t) {
     t->hpf.z1 = t->hpf.z2 = 0.0f;
-    t->bass_shelf.z1 = t->bass_shelf.z2 = 0.0f;
-    t->bass_detect.z1 = t->bass_detect.z2 = 0.0f;
-    t->bass_env = 0.0f;
     for (int i = 0; i < t->correction_count; i++) {
         t->correction[i].z1 = t->correction[i].z2 = 0.0f;
     }
 }
 
 /* Mixes stereo to mono so neither channel is lost on the single TDM slot the
- * mono amplifier reads, then runs the high-pass, dynamic bass shelf and
- * speaker equalizer. Passes silent idle buffers straight through once filter
- * states have rung down. */
+ * mono amplifier reads, then runs the linear high-pass and speaker equalizer.
+ * Passes silent idle buffers straight through once filter states ring down. */
 static const void* speaker_tuning_process(struct speaker_tuning* t, const void* buffer,
                                           size_t bytes) {
     const int16_t* in = buffer;
@@ -689,19 +594,10 @@ static const void* speaker_tuning_process(struct speaker_tuning* t, const void* 
     for (size_t f = 0; f < frames; f++) {
         float mono = ((float)in[f * 2] + (float)in[f * 2 + 1]) * (0.5f / 32768.0f);
         if (t->hpf_on) mono = biquad_run(&t->hpf, 1, mono);
-        if (t->bass_dynamic) mono = speaker_bass_lift(t, mono);
         if (t->correction_count > 0) {
             mono = biquad_run(t->correction, t->correction_count, mono);
         }
-        mono *= t->pad;
-        if (mono > SPK_SOFT_CLIP_KNEE) {
-            const float head = 1.0f - SPK_SOFT_CLIP_KNEE;
-            mono = SPK_SOFT_CLIP_KNEE + head * tanhf((mono - SPK_SOFT_CLIP_KNEE) / head);
-        } else if (mono < -SPK_SOFT_CLIP_KNEE) {
-            const float head = 1.0f - SPK_SOFT_CLIP_KNEE;
-            mono = -SPK_SOFT_CLIP_KNEE + head * tanhf((mono + SPK_SOFT_CLIP_KNEE) / head);
-        }
-        float y = mono * 32768.0f;
+        float y = mono * t->pad * 32768.0f;
         if (y > 32767.0f) y = 32767.0f;
         if (y < -32768.0f) y = -32768.0f;
         int16_t sample = (int16_t)lrintf(y);
@@ -922,6 +818,61 @@ static void adev_close_output_stream(struct audio_hw_device* dev __unused,
 
 /* Microphone capture ----------------------------------------------------- */
 
+/*
+ * UL9 Capture stays at 96 kHz because ETDM1_IN is a sibling DPCM back-end on
+ * mtsndcard, so opening UL9 at 16 kHz leaves GASRC0's hardware anti-aliasing
+ * IIR disabled and point-samples the 96 kHz bus without filtering.
+ *
+ * A stateful 384-tap (64 x 6) Kaiser-windowed sinc low-pass FIR decimates each
+ * active capture channel 6:1 from 96 kHz to 16 kHz once per output frame:
+ *  - Passband 0 to 7.0 kHz flat within 0.04 dB with 1.99 ms linear-phase delay
+ *  - Stopband 8.0 to 48.0 kHz attenuated by > 66.5 dB (-70.9 dB at 8.0 kHz),
+ *    keeping speaker treble above 8 kHz from folding into the 0 to 8 kHz voice
+ *    band downstream of Kiosk Satellite's 16 kHz echo reference.
+ */
+#define IN_MAX_OUT_CHANNELS 2
+#define IN_FIR_TAPS 384
+#define IN_FIR_HISTORY (IN_FIR_TAPS - IN_DECIMATE)
+#define IN_FIR_CUTOFF_HZ 7460.0
+#define IN_FIR_KAISER_BETA 6.4
+
+static float gMicDecimFir[IN_FIR_TAPS];
+static pthread_once_t gMicFirOnce = PTHREAD_ONCE_INIT;
+
+static double bessel_i0(double x) {
+    double sum = 1.0;
+    double term = 1.0;
+    for (int k = 1; k < 30; k++) {
+        term *= (x * x) / (4.0 * (double)k * (double)k);
+        sum += term;
+        if (term < 1e-12 * sum) break;
+    }
+    return sum;
+}
+
+static void init_mic_decim_fir(void) {
+    const double m = (double)(IN_FIR_TAPS - 1);
+    const double denom = bessel_i0(IN_FIR_KAISER_BETA);
+    double taps[IN_FIR_TAPS];
+    double sum = 0.0;
+
+    for (int n = 0; n < IN_FIR_TAPS; n++) {
+        double u = 2.0 * (double)n / m - 1.0;
+        double rad = 1.0 - u * u;
+        double win = bessel_i0(IN_FIR_KAISER_BETA * sqrt(rad > 0.0 ? rad : 0.0)) / denom;
+        double x = (double)n - m * 0.5;
+        double sinc = fabs(x) < 1e-9
+                          ? (2.0 * IN_FIR_CUTOFF_HZ / (double)IN_HW_RATE)
+                          : (sin(2.0 * M_PI * IN_FIR_CUTOFF_HZ * x / (double)IN_HW_RATE) /
+                             (M_PI * x));
+        taps[n] = sinc * win;
+        sum += taps[n];
+    }
+    for (int n = 0; n < IN_FIR_TAPS; n++) {
+        gMicDecimFir[n] = (float)(taps[n] / sum);
+    }
+}
+
 struct cannoli_stream_in {
     struct audio_stream_in stream;
     struct cannoli_device* adev;
@@ -930,7 +881,9 @@ struct cannoli_stream_in {
     unsigned int channels;
     unsigned int mic;
     int32_t* raw;
+    float* fir_buf[IN_MAX_OUT_CHANNELS];
     size_t raw_hw_frames;
+    bool fir_primed;
     uint64_t frames_read;
 };
 
@@ -976,6 +929,7 @@ static int in_standby(struct audio_stream* stream) {
         pcm_close(in->pcm);
         in->pcm = NULL;
     }
+    in->fir_primed = false;
     pthread_mutex_unlock(&in->lock);
     return 0;
 }
@@ -1015,15 +969,31 @@ static int in_set_gain(struct audio_stream_in* stream __unused, float gain __unu
     return 0;
 }
 
-static inline int16_t decimate_channel(const int32_t* block, unsigned int ch) {
-    int32_t sum = 0;
-    for (size_t k = 0; k < IN_DECIMATE; k++) {
-        sum += (block[k * IN_HW_CHANNELS + ch] >> 16);
+static void decimate_channel_fir(float* work, const int32_t* raw, size_t hw_frames,
+                                 size_t out_frames, unsigned int mic_ch, bool prime,
+                                 int16_t* dst, unsigned int dst_stride) {
+    if (prime) {
+        float first = (float)(raw[mic_ch] >> 16);
+        for (size_t k = 0; k < IN_FIR_HISTORY; k++) {
+            work[k] = first;
+        }
     }
-    int32_t avg = sum / (int32_t)IN_DECIMATE;
-    if (avg > 32767) avg = 32767;
-    if (avg < -32768) avg = -32768;
-    return (int16_t)avg;
+    float* cur = work + IN_FIR_HISTORY;
+    for (size_t k = 0; k < hw_frames; k++) {
+        cur[k] = (float)(raw[k * IN_HW_CHANNELS + mic_ch] >> 16);
+    }
+    for (size_t i = 0; i < out_frames; i++) {
+        const float* p = work + i * IN_DECIMATE;
+        float acc = 0.0f;
+        for (size_t t = 0; t < IN_FIR_TAPS; t++) {
+            acc += p[t] * gMicDecimFir[t];
+        }
+        long v = lrintf(acc);
+        if (v > 32767) v = 32767;
+        if (v < -32768) v = -32768;
+        dst[i * dst_stride] = (int16_t)v;
+    }
+    memmove(work, work + hw_frames, IN_FIR_HISTORY * sizeof(float));
 }
 
 static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t bytes) {
@@ -1033,9 +1003,12 @@ static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t byte
     size_t hw_frames = out_frames * IN_DECIMATE;
     int ret = 0;
 
+    if (out_frames == 0) return 0;
+
     pthread_mutex_lock(&in->lock);
     if (!in->pcm) {
         struct pcm_config config = kInConfig;
+        in->fir_primed = false;
         in->pcm = pcm_open(CARD, PCM_MICS, PCM_IN | PCM_MONOTONIC, &config);
         if (!in->pcm || !pcm_is_ready(in->pcm)) {
             ALOGE("cannot open microphone PCM %d: %s", PCM_MICS,
@@ -1047,8 +1020,17 @@ static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t byte
     }
     if (in->pcm && hw_frames > in->raw_hw_frames) {
         int32_t* raw = realloc(in->raw, hw_frames * IN_HW_CHANNELS * sizeof(int32_t));
-        if (raw) {
-            in->raw = raw;
+        bool ok = raw != NULL;
+        if (raw) in->raw = raw;
+        for (unsigned int c = 0; c < in->channels && ok; c++) {
+            float* fb = realloc(in->fir_buf[c], (IN_FIR_HISTORY + hw_frames) * sizeof(float));
+            if (fb) {
+                in->fir_buf[c] = fb;
+            } else {
+                ok = false;
+            }
+        }
+        if (ok) {
             in->raw_hw_frames = hw_frames;
         } else {
             ret = -ENOMEM;
@@ -1059,16 +1041,15 @@ static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t byte
         if (ret != 0) ALOGW("microphone read failed: %s", pcm_get_error(in->pcm));
     }
     if (ret == 0 && !in->adev->mic_muted) {
-        unsigned int mic0 = in->mic;
-        unsigned int mic1 = (in->mic + 1) % IN_MICS;
-        for (size_t i = 0; i < out_frames; i++) {
-            const int32_t* block = in->raw + i * IN_DECIMATE * IN_HW_CHANNELS;
-            dst[i * in->channels] = decimate_channel(block, mic0);
-            if (in->channels == 2) {
-                dst[i * 2 + 1] = decimate_channel(block, mic1);
-            }
+        unsigned int mics[IN_MAX_OUT_CHANNELS] = {in->mic, (in->mic + 1) % IN_MICS};
+        bool prime = !in->fir_primed;
+        for (unsigned int c = 0; c < in->channels; c++) {
+            decimate_channel_fir(in->fir_buf[c], in->raw, hw_frames, out_frames, mics[c], prime,
+                                 dst + c, in->channels);
         }
+        in->fir_primed = true;
     } else {
+        in->fir_primed = false;
         memset(buffer, 0, bytes);
     }
     if (ret == 0) in->frames_read += out_frames;
@@ -1114,6 +1095,8 @@ static int adev_open_input_stream(struct audio_hw_device* dev, audio_io_handle_t
         return -EINVAL;
     }
 
+    pthread_once(&gMicFirOnce, init_mic_decim_fir);
+
     struct cannoli_stream_in* in = calloc(1, sizeof(*in));
     if (!in) return -ENOMEM;
     pthread_mutex_init(&in->lock, NULL);
@@ -1146,8 +1129,12 @@ static int adev_open_input_stream(struct audio_hw_device* dev, audio_io_handle_t
 
 static void adev_close_input_stream(struct audio_hw_device* dev __unused,
                                     struct audio_stream_in* stream) {
+    struct cannoli_stream_in* in = IN(stream);
     in_standby(&stream->common);
-    free(IN(stream)->raw);
+    for (unsigned int c = 0; c < IN_MAX_OUT_CHANNELS; c++) {
+        free(in->fir_buf[c]);
+    }
+    free(in->raw);
     free(stream);
 }
 

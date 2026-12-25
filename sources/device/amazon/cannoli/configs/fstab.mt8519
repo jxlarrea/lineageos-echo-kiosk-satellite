@@ -1,0 +1,7 @@
+# Slot A's SquashFS system volume (/dev/ubiblock0_9) is mounted directly as /
+# by the kernel command line. The writable UBI volumes use UBIFS by volume name.
+ubi0:userdata     /data        ubifs   noatime,nosuid,nodev   latemount
+ubi0:cache        /cache       ubifs   noatime,nosuid,nodev   defaults
+ubi0:persist      /persist     ubifs   noatime,nosuid,nodev   defaults
+
+/dev/block/zram0  /swap_zram0  swap    defaults               wait,zramsize=50%,max_comp_streams=4

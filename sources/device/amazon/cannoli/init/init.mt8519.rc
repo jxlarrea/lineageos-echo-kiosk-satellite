@@ -1,0 +1,127 @@
+#
+# SPDX-FileCopyrightText: 2026 The LineageOS Project
+# SPDX-License-Identifier: Apache-2.0
+#
+
+import /vendor/etc/init/hw/init.mt8519.usb.rc
+
+on early-init
+    mount debugfs debugfs /sys/kernel/debug
+    chmod 0755 /sys/kernel/debug
+
+on init
+    chmod 0666 /dev/ion
+    chmod 0660 /dev/rfkill
+    write /proc/sys/net/core/wmem_max 8388608
+    write /proc/sys/net/core/rmem_max 8388608
+
+    write /dev/cpuset/foreground/cpus 0-3
+    write /dev/cpuset/background/cpus 0
+    write /dev/cpuset/system-background/cpus 0-2
+    write /dev/cpuset/restricted/cpus 0-1
+    write /dev/cpuset/top-app/cpus 0-3
+
+    # Empty RAM staging directories for Kiosk Satellite self-updates and OS
+    # updates under /mnt/vendor so vold's stale-mount cleanup leaves them
+    # mounted. They allocate zero pages at rest while keeping large update
+    # downloads off the UBIFS /data volume.
+    mkdir /mnt/vendor/ks-updates 0777 system system
+    mount tmpfs tmpfs /mnt/vendor/ks-updates nosuid nodev mode=0777,uid=1000,gid=1000,size=160m
+    mkdir /mnt/vendor/biscuit-ota 0770 system cache
+    mount tmpfs tmpfs /mnt/vendor/biscuit-ota nosuid nodev mode=0770,uid=1000,gid=2001,size=256m
+
+on fs
+    mount_all /vendor/etc/fstab.mt8519 --early
+
+on late-fs
+    mount_all /vendor/etc/fstab.mt8519 --late
+
+on post-fs
+    mkdir /cache/biscuit-ota 0770 system cache
+
+on post-fs-data
+    setrlimit 8 -1 -1
+
+    mkdir /data/vendor/wifi 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa/sockets 0770 wifi wifi
+    mkdir /data/vendor/bluedroid 0771 bluetooth bluetooth
+    exec - root bluetooth -- /vendor/bin/cannoli-btmac
+
+    # The MT7663 Wi-Fi and Bluetooth drivers load their firmware from
+    # /vendor/firmware. wlan_mt76x3_sdio reads the factory MAC address from
+    # /proc/idme/mac_addr directly.
+    insmod /system/lib/modules/wlan_mt76x3_sdio_prealloc.ko
+    insmod /system/lib/modules/wlan_mt76x3_sdio.ko
+    insmod /system/lib/modules/btmtksdio.ko
+
+on boot
+    swapon_all /vendor/etc/fstab.mt8519
+    setprop service.adb.tcp.port 5555
+
+    # Allow the sensors HAL (running as system) to manage the TSL2540 ALS.
+    chown system system /sys/bus/iio/devices/iio:device0/power_state
+    chmod 0660 /sys/bus/iio/devices/iio:device0/power_state
+    write /sys/bus/iio/devices/iio:device0/als_auto_gain_enable 1
+    write /sys/bus/iio/devices/iio:device0/power_state 1
+
+    # KSM merges identical anonymous pages across zygote children.
+    write /sys/kernel/mm/ksm/pages_to_scan 100
+    write /sys/kernel/mm/ksm/sleep_millisecs 500
+    write /sys/kernel/mm/ksm/run 1
+
+# Light ring daemon.
+service biscuit-ledd /system/bin/biscuit-ledd
+    class main
+    user root
+    group system
+    socket biscuit-ledd stream 0660 system system
+    disabled
+
+on property:sys.boot_completed=1
+    start biscuit-ledd
+
+    # Keep all four Cortex-A55 cores online at full clock with PSCI core,
+    # cluster and mcusys power-off states disabled (leaving only 1 us WFI), as
+    # on the other wall-powered Echos.
+    write /sys/devices/system/cpu/cpu1/online 1
+    write /sys/devices/system/cpu/cpu2/online 1
+    write /sys/devices/system/cpu/cpu3/online 1
+    write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor performance
+    write /sys/devices/system/cpu/cpu0/cpuidle/state1/disable 1
+    write /sys/devices/system/cpu/cpu0/cpuidle/state2/disable 1
+    write /sys/devices/system/cpu/cpu0/cpuidle/state3/disable 1
+    write /sys/devices/system/cpu/cpu1/cpuidle/state1/disable 1
+    write /sys/devices/system/cpu/cpu1/cpuidle/state2/disable 1
+    write /sys/devices/system/cpu/cpu1/cpuidle/state3/disable 1
+    write /sys/devices/system/cpu/cpu2/cpuidle/state1/disable 1
+    write /sys/devices/system/cpu/cpu2/cpuidle/state2/disable 1
+    write /sys/devices/system/cpu/cpu2/cpuidle/state3/disable 1
+    write /sys/devices/system/cpu/cpu3/cpuidle/state1/disable 1
+    write /sys/devices/system/cpu/cpu3/cpuidle/state2/disable 1
+    write /sys/devices/system/cpu/cpu3/cpuidle/state3/disable 1
+
+# Rooted adb on debuggable builds.
+on post-fs-data && property:ro.debuggable=1
+    mkdir /data/adbroot 0700 root root encryption=Require
+    write /data/adbroot/enabled 1
+
+# Stage the static RAM OTA flasher and reboot into init's shutdown OTA hook
+# once SystemUpdate has verified /mnt/biscuit-ota/update.zip.
+service cannoli_ota_apply /system/bin/cannoli-ota-apply
+    class main
+    user root
+    group root system cache
+    oneshot
+    disabled
+
+on property:sys.biscuit.ota.apply=1
+    start cannoli_ota_apply
+
+# Slot B holds the headless TWRP recovery installed during unlock. Never allow
+# any stock recovery updater service to touch it.
+service vendor_flash_recovery /system/bin/true
+    override
+    class main
+    oneshot
+    disabled

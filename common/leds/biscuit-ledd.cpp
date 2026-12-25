@@ -15,6 +15,7 @@
 #include <sys/types.h>
 #include <sys/un.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -54,7 +55,7 @@ static long long g_countdown_remaining;
 static long long g_countdown_total;
 
 static bool write_file(const char* path, const std::string& s) {
-    int fd = open(path, O_WRONLY);
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return false;
     bool ok = write(fd, s.c_str(), s.size()) == (ssize_t)s.size();
     close(fd);
@@ -66,6 +67,67 @@ static int hexval(char c) {
     c = tolower(c);
     if (c >= 'a' && c <= 'f') return 10 + c - 'a';
     return -1;
+}
+
+// The Echo Dot (2nd gen) and (3rd gen) take all 12 RGB LEDs as one 72-hex-digit
+// write to LED_FRAME. The Echo Dot (5th gen) exposes 12 RGB class devices
+// under /sys/class/leds/<chip>:ledmod_0..11 (lp5036, is31fl3246 or aw210xx).
+static bool g_rgb_leds;
+static std::string g_led_color_paths[12];
+static int g_led_color_fds[12] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+
+static void init_ring() {
+    if (access(LED_FRAME, W_OK) == 0) {
+        write_file(LED_BOOT, "0");
+        return;
+    }
+
+    DIR* dir = opendir("/sys/class/leds");
+    if (!dir) return;
+    std::string prefix;
+    struct dirent* de;
+    while ((de = readdir(dir)) != NULL) {
+        std::string name(de->d_name);
+        if (name == "ledmod_0" ||
+            (name.size() > 9 && name.compare(name.size() - 9, 9, ":ledmod_0") == 0)) {
+            prefix = "/sys/class/leds/" + name.substr(0, name.size() - 1);
+            if (name.find("lp5036:") == 0) break;
+        }
+    }
+    closedir(dir);
+    if (prefix.empty()) return;
+
+    for (int i = 0; i < 12; ++i) {
+        std::string base = prefix + std::to_string(i);
+        if (access((base + "/color").c_str(), W_OK) != 0) return;
+    }
+    for (int i = 0; i < 12; ++i) {
+        std::string base = prefix + std::to_string(i);
+        write_file((base + "/trigger").c_str(), "none");
+        write_file((base + "/brightness").c_str(), "255");
+        g_led_color_paths[i] = base + "/color";
+        g_led_color_fds[i] = open(g_led_color_paths[i].c_str(), O_WRONLY | O_CLOEXEC);
+    }
+    g_rgb_leds = true;
+}
+
+static bool write_frame(const std::string& hex) {
+    if (!g_rgb_leds) return write_file(LED_FRAME, hex);
+    if (hex.size() != 72) return false;
+    bool ok = true;
+    for (int i = 0; i < 12; ++i) {
+        int r = (hexval(hex[i * 6]) << 4) | hexval(hex[i * 6 + 1]);
+        int g = (hexval(hex[i * 6 + 2]) << 4) | hexval(hex[i * 6 + 3]);
+        int b = (hexval(hex[i * 6 + 4]) << 4) | hexval(hex[i * 6 + 5]);
+        if (r < 0 || g < 0 || b < 0) return false;
+        char buf[24];
+        int len = snprintf(buf, sizeof(buf), "%d %d %d\n", r, g, b);
+        if (g_led_color_fds[i] >= 0 && pwrite(g_led_color_fds[i], buf, len, 0) == len) {
+            continue;
+        }
+        if (!write_file(g_led_color_paths[i].c_str(), std::string(buf, len))) ok = false;
+    }
+    return ok;
 }
 
 static bool valid_frame(const std::string& s) {
@@ -224,7 +286,7 @@ static void* player(void* arg) {
             bool stop = gen != g_generation || g_active != name;
             pthread_mutex_unlock(&g_lock);
             if (stop) return NULL;
-            write_file(LED_FRAME, anim.frames[i].hex);
+            write_frame(anim.frames[i].hex);
             usleep(anim.frames[i].ms * 1000);
         }
     } while (anim.loop);
@@ -264,7 +326,7 @@ static void* volume_clearer(void* arg) {
     std::string restore = g_client_frame;
     pthread_mutex_unlock(&g_lock);
     // A client's frame comes back after the overlay rather than a dark ring.
-    if (clear) write_file(LED_FRAME, restore.empty()
+    if (clear) write_frame(restore.empty()
             ? "000000000000000000000000000000000000000000000000000000000000000000000000"
             : restore);
     return NULL;
@@ -282,7 +344,7 @@ static void show_volume(int current, int max) {
     unsigned gen = ++g_volume_generation;
     pthread_mutex_unlock(&g_lock);
     if (blocked) return;
-    write_file(LED_FRAME, anim.frames[step].hex);
+    write_frame(anim.frames[step].hex);
     pthread_t thread;
     pthread_create(&thread, NULL, volume_clearer, new unsigned(gen));
     pthread_detach(thread);
@@ -302,7 +364,7 @@ static void* countdown_player(void* arg) {
 
         int body_percent = 0, cursor_percent = 0;
         countdown_brightness(&body_percent, &cursor_percent);
-        write_file(LED_FRAME, render_countdown_frame(remaining, total, body_percent, cursor_percent));
+        write_frame(render_countdown_frame(remaining, total, body_percent, cursor_percent));
         usleep(50 * 1000);
     }
 }
@@ -319,7 +381,7 @@ static void clear_countdown() {
     ++g_volume_generation;
     ++g_countdown_generation;
     pthread_mutex_unlock(&g_lock);
-    write_file(LED_FRAME, "000000000000000000000000000000000000000000000000000000000000000000000000");
+    write_frame("000000000000000000000000000000000000000000000000000000000000000000000000");
 }
 
 static void show_countdown(long long remaining, long long total) {
@@ -382,7 +444,7 @@ static void clear() {
     ++g_volume_generation;
     ++g_countdown_generation;
     pthread_mutex_unlock(&g_lock);
-    write_file(LED_FRAME, "000000000000000000000000000000000000000000000000000000000000000000000000");
+    write_frame("000000000000000000000000000000000000000000000000000000000000000000000000");
 }
 
 static void handle(int fd, char* line) {
@@ -397,7 +459,7 @@ static void handle(int fd, char* line) {
             pthread_mutex_lock(&g_lock);
             g_client_frame = hex;
             pthread_mutex_unlock(&g_lock);
-            write_file(LED_FRAME, hex);
+            write_frame(hex);
             dprintf(fd, "OK\n");
         }
         else dprintf(fd, "ERR bad frame\n");
@@ -447,11 +509,11 @@ static int make_socket() {
 
 int main() {
     signal(SIGPIPE, SIG_IGN);
-    write_file(LED_BOOT, "0");
+    init_ring();
     Animation boot;
     if (load_animation("boot-complete-green", &boot)) {
         for (size_t i = 0; i < boot.frames.size(); ++i) {
-            write_file(LED_FRAME, boot.frames[i].hex);
+            write_frame(boot.frames[i].hex);
             usleep(boot.frames[i].ms * 1000);
         }
     }

@@ -72,22 +72,29 @@ final class SystemUpdate {
     private static final String RELEASES_PROPERTY = "persist.biscuit.ota.releases";
     private static final File KEY = new File("/system/etc/biscuit-ota/release-key.pem");
     private static final File SCRIPT = new File("/system/etc/biscuit-ota/twrp-update.sh");
-    // Where the release is downloaded to and TWRP finds it. The Echo Dot
-    // (2nd gen) uses /cache. The Echo Dot (3rd gen)'s /cache holds 27 MB, so
-    // its image names a folder on /data, which its TWRP mounts too.
+    // Where the release is downloaded to and TWRP (or cannoli's RAM flasher)
+    // finds it. When ro.biscuit.ota.state_dir is set, small status files stay
+    // on persistent flash while update.zip stages in RAM.
     private static final File DIR =
             new File(SystemProperties.get("ro.biscuit.ota.dir", "/cache/biscuit-ota"));
+    private static final File STATE_DIR =
+            new File(SystemProperties.get("ro.biscuit.ota.state_dir", DIR.getPath()));
+    private static final boolean IN_RAM =
+            SystemProperties.getBoolean("ro.biscuit.ota.in_ram", false);
+    private static final boolean SINGLE_SLOT =
+            SystemProperties.getBoolean("ro.biscuit.ota.single_slot", false);
     private static final File ZIP = new File(DIR, "update.zip");
     private static final File PART = new File(DIR, "update.zip.part");
     private static final File UPDATER = new File(DIR, "update-binary");
     private static final File STEP_SCRIPT = new File(DIR, "twrp-update.sh");
-    private static final File SLOT = new File(DIR, "slot");
+    private static final File SLOT = new File(STATE_DIR, "slot");
     // The codename, for twrp-update.sh to tell the Dot's own image in a slot.
-    private static final File DEVICE_FILE = new File(DIR, "device");
-    private static final File RESULT = new File(DIR, "result");
-    private static final File PENDING = new File(DIR, "pending");
-    private static final File ERROR = new File(DIR, "error");
-    private static final File TWRP_LOG = new File(DIR, "twrp.log");
+    private static final File DEVICE_FILE = new File(STATE_DIR, "device");
+    private static final File RESULT = new File(STATE_DIR, "result");
+    private static final File PENDING = new File(STATE_DIR, "pending");
+    private static final File DOWNLOAD = new File(STATE_DIR, "download.prop");
+    private static final File ERROR = new File(STATE_DIR, "error");
+    private static final File TWRP_LOG = new File(STATE_DIR, "twrp.log");
     private static final File ORS = new File("/cache/recovery/openrecoveryscript");
     private static final String ORS_TEXT = "cmd /sbin/sh " + STEP_SCRIPT + "\nreboot\n";
     private static final String UPDATE_BINARY = "META-INF/com/google/android/update-binary";
@@ -225,6 +232,11 @@ final class SystemUpdate {
                         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG);
                 lock.acquire();
                 try {
+                    if (IN_RAM && !ZIP.exists()) {
+                        queueRamDownload();
+                        startSlot("a");
+                        return;
+                    }
                     download();
                     setState("verifying", -1);
                     prepare();
@@ -261,6 +273,12 @@ final class SystemUpdate {
                 }
                 Log.i(TAG, "slot " + step + " of " + version + ": " + result);
                 if ("a".equals(step) && "ok a".equals(result)) {
+                    if (SINGLE_SLOT) {
+                        cleanUp();
+                        finish("idle", "");
+                        checkAfterBoot();
+                        return;
+                    }
                     synchronized (SystemUpdate.this) {
                         mLatest = "";
                         setState("installing", -1);
@@ -439,9 +457,14 @@ final class SystemUpdate {
         }
         cleanUp();
         if (!DIR.isDirectory() && !DIR.mkdirs()) throw new IOException("cannot create " + DIR);
-        // The zip plus the space TWRP's updater wants in /cache.
-        if (DIR.getUsableSpace() < size + 64L * 1024 * 1024) {
-            throw new UpdateFailure("not enough space in /cache for " + size + " bytes");
+        if (!STATE_DIR.isDirectory() && !STATE_DIR.mkdirs()) {
+            throw new IOException("cannot create " + STATE_DIR);
+        }
+        // The zip plus the space TWRP's updater wants in /cache, or 16 MB of
+        // tmpfs headroom for cannoli's in-RAM flasher.
+        long reserve = IN_RAM ? 16L * 1024 * 1024 : 64L * 1024 * 1024;
+        if (DIR.getUsableSpace() < size + reserve) {
+            throw new UpdateFailure("not enough space in " + DIR + " for " + size + " bytes");
         }
 
         byte[] sig = get(sigUrl, 64 * 1024);
@@ -507,19 +530,59 @@ final class SystemUpdate {
             if (!latest.equals(version)) {
                 throw new UpdateFailure("the zip says it is " + version + ", not " + latest);
             }
-            ZipEntry updater = zip.getEntry(UPDATE_BINARY);
-            if (updater == null) throw new UpdateFailure("the zip has no update-binary");
-            try (InputStream in = zip.getInputStream(updater)) {
-                copy(in, UPDATER);
+            if (IN_RAM) {
+                if (zip.getEntry("system.img") == null || zip.getEntry("boot.img") == null) {
+                    throw new UpdateFailure("the zip is missing system.img or boot.img");
+                }
+            } else {
+                ZipEntry updater = zip.getEntry(UPDATE_BINARY);
+                if (updater == null) throw new UpdateFailure("the zip has no update-binary");
+                try (InputStream in = zip.getInputStream(updater)) {
+                    copy(in, UPDATER);
+                }
             }
         }
-        try (InputStream in = new FileInputStream(SCRIPT)) {
-            copy(in, STEP_SCRIPT);
+        if (!IN_RAM) {
+            try (InputStream in = new FileInputStream(SCRIPT)) {
+                copy(in, STEP_SCRIPT);
+            }
         }
         writeText(PENDING, "version=" + latest + "\nstep=a\n");
     }
 
-    // Reboots into TWRP to install /cache/biscuit-ota/update.zip into the slot.
+    // Queues the signed release URLs on persistent /cache so cannoli-ota-apply
+    // can stop Android userspace and zram before downloading the 214 MB zip
+    // into tmpfs while wpa_supplicant and netd keep Wi-Fi connected.
+    private void queueRamDownload() throws IOException, UpdateFailure {
+        String latest, zipUrl, sigUrl, digest;
+        long size;
+        synchronized (this) {
+            latest = mLatest;
+            zipUrl = mZipUrl;
+            sigUrl = mSigUrl;
+            digest = mDigest;
+            size = mZipSize;
+        }
+        cleanUp();
+        if (!DIR.isDirectory() && !DIR.mkdirs()) throw new IOException("cannot create " + DIR);
+        if (!STATE_DIR.isDirectory() && !STATE_DIR.mkdirs()) {
+            throw new IOException("cannot create " + STATE_DIR);
+        }
+        long reserve = 16L * 1024 * 1024;
+        if (DIR.getUsableSpace() < size + reserve) {
+            throw new UpdateFailure("not enough space in " + DIR + " for " + size + " bytes");
+        }
+        writeText(DOWNLOAD,
+                "zip_url=" + zipUrl + "\n"
+                + "sig_url=" + sigUrl + "\n"
+                + "digest=" + digest + "\n"
+                + "size=" + size + "\n"
+                + "version=" + latest + "\n"
+                + "device=" + DEVICE + "\n");
+        writeText(PENDING, "version=" + latest + "\nstep=a\n");
+    }
+
+    // Reboots into TWRP (or triggers cannoli's RAM flasher) to install update.zip.
     private void startSlot(String slot) throws IOException {
         Properties pending = readProperties(PENDING);
         writeText(PENDING, "version=" + pending.getProperty("version", "") + "\nstep=" + slot + "\n");
@@ -527,6 +590,12 @@ final class SystemUpdate {
         trimTwrpLog();
         writeText(SLOT, slot + "\n");
         writeText(DEVICE_FILE, DEVICE + "\n");
+        if (IN_RAM) {
+            setState("installing", -1);
+            Log.i(TAG, "starting RAM OTA flasher for slot " + slot);
+            SystemProperties.set("sys.biscuit.ota.apply", "1");
+            return;
+        }
         writeText(ORS, ORS_TEXT);
         setState("installing", -1);
         Log.i(TAG, "rebooting into TWRP to install into slot " + slot);
@@ -535,7 +604,7 @@ final class SystemUpdate {
 
     // Everything but the error and TWRP's log.
     private static void cleanUp() {
-        for (File file : new File[] { ZIP, PART, UPDATER, STEP_SCRIPT, SLOT, RESULT, PENDING }) {
+        for (File file : new File[] { ZIP, PART, UPDATER, STEP_SCRIPT, SLOT, RESULT, PENDING, DOWNLOAD }) {
             file.delete();
         }
         trimTwrpLog();

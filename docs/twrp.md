@@ -100,6 +100,37 @@ After switching, reboot into TWRP and run `get_active` again before installing. 
 
 TWRP is in a partition of its own, outside both slots. The image never writes it, the bootloader or the partition table. If a slot does not boot after an install, start TWRP, switch to the other slot with `bcbtool set_active` and reboot.
 
+## Echo Dot (5th gen)
+
+The image installs from TWRP 3.7.0_9-0 in slot B, the recovery that `gamer-firebreak` installs during unlock.
+
+### Starting TWRP
+
+On the Echo Dot (5th gen), slot A holds LineageOS and slot B holds TWRP (`boot_b` and `uboot_b`). `adb reboot recovery` does not start slot B. Instead, switch the active slot in `ubi0:misc` to slot B from Android and reboot, with no need to unplug power:
+
+```sh
+adb shell su 0 cannoli-ubi set-slot b
+adb reboot
+```
+
+Within about half a minute, `adb devices -l` lists the Dot as `recovery`.
+
+If slot A does not boot, use `gamer-firebreak` over USB to tell the preloader to start slot B (`select-b.img`).
+
+### Checking the version
+
+```sh
+adb shell getprop ro.twrp.version
+```
+
+It must print `3.7.0_9-0`.
+
+### Returning to slot A from TWRP
+
+Installing the image from TWRP with the steps in the [Echo Dot (5th gen) guide](echo-dot-5th-gen.md#installing) automatically sets slot A active before you run `adb reboot`. To switch back to slot A from TWRP without installing a zip, extract `cannoli-ubi` from a release zip into `/tmp` and run `/tmp/cannoli-ubi set-slot a`, then `adb reboot`.
+
+The image and its over-the-air updater never write `boot_b` or `uboot_b`, so TWRP remains in slot B permanently.
+
 ## Echo (2nd gen)
 
 The image installs from TWRP 3.7.0_9-0, the recovery that comes with R0rt1z2's unlock.

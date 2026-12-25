@@ -1,0 +1,29 @@
+//
+// SPDX-FileCopyrightText: 2026 The LineageOS Project
+// SPDX-License-Identifier: Apache-2.0
+//
+
+prebuilt_etc {
+    name: "init.mt8519.rc",
+    src: "init.mt8519.rc",
+    sub_dir: "init/hw",
+    vendor: true,
+}
+
+prebuilt_etc {
+    name: "init.mt8519.usb.rc",
+    src: "init.mt8519.usb.rc",
+    sub_dir: "init/hw",
+    vendor: true,
+}
+
+sh_binary {
+    name: "cannoli-btmac",
+    src: "cannoli-btmac.sh",
+    vendor: true,
+}
+
+sh_binary {
+    name: "cannoli-ota-apply",
+    src: "cannoli-ota-apply.sh",
+}

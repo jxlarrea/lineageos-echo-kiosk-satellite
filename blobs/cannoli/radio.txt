@@ -1,0 +1,11 @@
+# source:destination:sha256:size
+# The MT7663 Wi-Fi and Bluetooth firmware, calibration and settings from
+# Fire OS 6 (NS6575 build 8349) on the Echo Dot (5th gen). The drivers load
+# them from /vendor/firmware.
+system/vendor/firmware/EEPROM_MT7663.bin:vendor/firmware/EEPROM_MT7663.bin:cdcd23c3ac54d22e14f7eddf2ab32690696948a0e19641b5c0066d32f473bf46:1536
+system/vendor/firmware/TxPwrLimit_MT76x3.dat:vendor/firmware/TxPwrLimit_MT76x3.dat:de2da470936fe497dc7568e33b04563182ebbbc982cb8ff4e258575a5e4edaea:125255
+system/vendor/firmware/WIFI_RAM_CODE_MT7663.bin:vendor/firmware/WIFI_RAM_CODE_MT7663.bin:8ff081fc6f972c6b1c55021f5cf04cb4102ca47f6afe1f0cb05945f04a916dc6:440436
+system/vendor/firmware/bt.cfg:vendor/firmware/bt.cfg:6f76bc11358934c0c3552a5371cdbd37540d99a617e4788db4ea7ea3c6222879:1028
+system/vendor/firmware/mt7663_patch_e2_hdr.bin:vendor/firmware/mt7663_patch_e2_hdr.bin:8682c7289b2ae8ce6282d7e49cdab1b139731a723eb651cf5868e7c71ac0f4df:278558
+system/vendor/firmware/regulatory.db:vendor/firmware/regulatory.db:17aa5035ba29ee7472ac9254f5732b39fcb5fc4a2ee7faae1f42c3ce82c09229:792
+system/vendor/firmware/wifi.cfg:vendor/firmware/wifi.cfg:cd86c8e58e7fd596478cb4d7fc65cd44431bdc2adfc402fc6ea7bca1dd3a261d:1586

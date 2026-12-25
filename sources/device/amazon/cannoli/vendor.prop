@@ -1,0 +1,26 @@
+# Audio
+ro.hardware.audio.primary=cannoli
+
+# Display: the Dot has no screen and no GPU driver. SurfaceFlinger composes
+# with SwiftShader into ashmem buffers for a 1x1 display nobody sees.
+ro.hardware.egl=swiftshader
+ro.hardware.gralloc=default
+ro.hardware.hwcomposer=cannoli
+ro.config.no_gpu=true
+debug.sf.nobootanimation=1
+
+# Wi-Fi
+wifi.interface=wlan0
+ro.boot.wificountrycode=US
+
+# Bluetooth audio goes through the audio HAL's A2DP module.
+persist.bluetooth.bluetooth_audio_hal.disabled=true
+
+# Where cannoli-btmac writes the factory Bluetooth address for the HAL.
+ro.bt.bdaddr_path=/data/vendor/bluedroid/macbt
+
+# The MT7663 driver manages chip power directly without an rfkill switch.
+ro.vendor.rfkilldisabled=1
+
+# Sensors
+ro.hardware.sensors=biscuit

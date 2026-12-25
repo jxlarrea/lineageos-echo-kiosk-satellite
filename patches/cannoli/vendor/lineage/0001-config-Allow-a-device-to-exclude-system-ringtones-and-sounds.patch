@@ -1,0 +1,18 @@
+diff --git a/config/common.mk b/config/common.mk
+index 6e7a8c6..dceb462 100644
+--- a/config/common.mk
++++ b/config/common.mk
+@@ -78,11 +78,13 @@ PRODUCT_COPY_FILES += \
+ PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
+     ro.control_privapp_permissions=enforce
+ 
++ifneq ($(TARGET_EXCLUDE_SYSTEM_SOUNDS), true)
+ # Include AOSP audio files
+ include vendor/lineage/config/aosp_audio.mk
+ 
+ # Include Lineage audio files
+ include vendor/lineage/config/lineage_audio.mk
++endif
+ 
+ ifneq ($(TARGET_DISABLE_LINEAGE_SDK), true)
+ # Lineage SDK

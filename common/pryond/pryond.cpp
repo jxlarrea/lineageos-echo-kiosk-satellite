@@ -2,7 +2,7 @@
 // from files the user installs. The image ships none of them. This daemon
 // only reports what it finds under /data/pryon and listens with it:
 //
-//   /data/pryon/lib/          Pryon's libraries (see libs[] in load_pryon)
+//   /data/pryon/lib/          Pryon's libraries (see load_pryon)
 //   /data/pryon/models/<name>/ one model per folder, with its pryon.manifest
 //   /data/pryon/locales.txt   one line per locale: the locale, then the models
 //                             it listens with, such as "en-US alexa-en-US"
@@ -72,6 +72,7 @@
 #include <sys/un.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <elf.h>
 #include <errno.h>
 #include <ftw.h>
 #include <pthread.h>
@@ -481,19 +482,106 @@ static void on_result(const char* decoder, void* result) {
               ",\"accepted\":" + (accepted ? "true" : "false") + "," + nums);
 }
 
-// Pryon's libraries, each after the ones it needs.
-static const char* libs[] = {
+// Pryon's helper libraries in Fire OS 6.5.7.4, each after the ones it needs.
+// Fire OS 6.5.7.5 links them into libpryon.so itself, so they are needed only
+// when libpryon.so lists one of them in DT_NEEDED.
+static const char* helper_libs[] = {
     "libc++_shared.so", "libfst.so", "libfstfar.so", "libfstscript.so", "libfstngram.so",
     "libpugixml.so", "libpryonConfig.so", "libwatermars.so", "libAFEMetadataDecoder.so",
     "libNeMoRt.so", "libnemort-cnpy.so", "libacsl.so", "libblu_native_toolkit.so",
-    "libgrxml_parser.so", "libpryon.so",
+    "libgrxml_parser.so",
 };
+
+static bool is_helper_lib(const char* name) {
+    for (size_t i = 0; i < sizeof(helper_libs) / sizeof(*helper_libs); ++i)
+        if (!strcmp(name, helper_libs[i])) return true;
+    return false;
+}
+
+// Whether libpryon.so dynamically links any of the Fire OS 6.5.7.4 helper
+// libraries rather than carrying them inside itself as Fire OS 6.5.7.5 does.
+static bool needs_helper_libs(const std::string& path) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    Elf32_Ehdr eh;
+    if (fread(&eh, 1, sizeof(eh), f) != sizeof(eh) ||
+        memcmp(eh.e_ident, ELFMAG, SELFMAG) || eh.e_ident[EI_CLASS] != ELFCLASS32 ||
+        eh.e_phentsize != sizeof(Elf32_Phdr) || eh.e_phnum == 0 || eh.e_phnum > 64) {
+        fclose(f);
+        return true;
+    }
+    std::vector<Elf32_Phdr> phdrs(eh.e_phnum);
+    if (fseek(f, eh.e_phoff, SEEK_SET) ||
+        fread(&phdrs[0], sizeof(Elf32_Phdr), eh.e_phnum, f) != eh.e_phnum) {
+        fclose(f);
+        return true;
+    }
+    Elf32_Off dyn_off = 0;
+    Elf32_Word dyn_sz = 0;
+    for (size_t i = 0; i < phdrs.size(); ++i) {
+        if (phdrs[i].p_type == PT_DYNAMIC) {
+            dyn_off = phdrs[i].p_offset;
+            dyn_sz = phdrs[i].p_filesz;
+            break;
+        }
+    }
+    size_t dyn_count = dyn_sz / sizeof(Elf32_Dyn);
+    if (!dyn_off || !dyn_count || dyn_count > 4096) { fclose(f); return true; }
+    std::vector<Elf32_Dyn> dyns(dyn_count);
+    if (fseek(f, dyn_off, SEEK_SET) ||
+        fread(&dyns[0], sizeof(Elf32_Dyn), dyn_count, f) != dyn_count) {
+        fclose(f);
+        return true;
+    }
+    Elf32_Addr str_vaddr = 0;
+    Elf32_Word str_sz = 0;
+    for (size_t i = 0; i < dyns.size(); ++i) {
+        if (dyns[i].d_tag == DT_STRTAB) str_vaddr = dyns[i].d_un.d_val;
+        else if (dyns[i].d_tag == DT_STRSZ) str_sz = dyns[i].d_un.d_val;
+    }
+    Elf32_Off str_off = 0;
+    Elf32_Word max_sz = 0;
+    for (size_t i = 0; i < phdrs.size(); ++i) {
+        if (phdrs[i].p_type == PT_LOAD && str_vaddr >= phdrs[i].p_vaddr &&
+            str_vaddr < phdrs[i].p_vaddr + phdrs[i].p_filesz) {
+            Elf32_Word delta = str_vaddr - phdrs[i].p_vaddr;
+            str_off = phdrs[i].p_offset + delta;
+            max_sz = phdrs[i].p_filesz - delta;
+            break;
+        }
+    }
+    if (!max_sz) { fclose(f); return true; }
+    if (!str_sz || str_sz > max_sz) str_sz = max_sz;
+    if (str_sz > (1u << 20)) str_sz = 1u << 20;
+    std::vector<char> strtab(str_sz + 1, '\0');
+    if (fseek(f, str_off, SEEK_SET) || fread(&strtab[0], 1, str_sz, f) != str_sz) {
+        fclose(f);
+        return true;
+    }
+    fclose(f);
+    for (size_t i = 0; i < dyns.size(); ++i) {
+        if (dyns[i].d_tag == DT_NEEDED && dyns[i].d_un.d_val < str_sz &&
+            is_helper_lib(&strtab[dyns[i].d_un.d_val]))
+            return true;
+    }
+    return false;
+}
 
 // The libraries that are not there or cannot be read.
 static std::vector<std::string> missing_libs() {
     std::vector<std::string> out;
-    for (size_t i = 0; i < sizeof(libs) / sizeof(*libs); ++i)
-        if (access((g_lib_dir + "/" + libs[i]).c_str(), R_OK)) out.push_back(libs[i]);
+    std::string pryon = g_lib_dir + "/libpryon.so";
+    bool have_pryon = !access(pryon.c_str(), R_OK);
+    bool check_helpers = have_pryon && needs_helper_libs(pryon);
+    if (!have_pryon) {
+        for (size_t i = 0; i < sizeof(helper_libs) / sizeof(*helper_libs); ++i)
+            if (!access((g_lib_dir + "/" + helper_libs[i]).c_str(), R_OK)) { check_helpers = true; break; }
+    }
+    if (check_helpers) {
+        for (size_t i = 0; i < sizeof(helper_libs) / sizeof(*helper_libs); ++i)
+            if (access((g_lib_dir + "/" + helper_libs[i]).c_str(), R_OK)) out.push_back(helper_libs[i]);
+    }
+    if (!have_pryon) out.push_back("libpryon.so");
     return out;
 }
 
@@ -505,13 +593,20 @@ static std::vector<std::string> missing_libs() {
 // after the ones it needs.
 static bool load_pryon() {
     if (g_loaded) return true;
-    void* lib = NULL;
-    for (size_t i = 0; i < sizeof(libs) / sizeof(*libs); ++i) {
-        std::string path = g_lib_dir + "/" + libs[i];
-        if (!(lib = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL))) {
-            fprintf(stderr, "dlopen %s: %s\n", path.c_str(), dlerror());
-            return false;
+    std::string pryon = g_lib_dir + "/libpryon.so";
+    if (needs_helper_libs(pryon)) {
+        for (size_t i = 0; i < sizeof(helper_libs) / sizeof(*helper_libs); ++i) {
+            std::string path = g_lib_dir + "/" + helper_libs[i];
+            if (!dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL)) {
+                fprintf(stderr, "dlopen %s: %s\n", path.c_str(), dlerror());
+                return false;
+            }
         }
+    }
+    void* lib = dlopen(pryon.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if (!lib) {
+        fprintf(stderr, "dlopen %s: %s\n", pryon.c_str(), dlerror());
+        return false;
     }
     SYM(p_set_log, "PryonApi_SetLoggingCallback");
     SYM(p_set_result, "PryonApi_SetEnumeratedResultCallback");

@@ -1,0 +1,38 @@
+mksquashfsimage.sh: Enable fragments and duplicate detection for XZ images
+
+AOSP disables SquashFS fragments and duplicate detection for block-mapped ext4
+replacement images, which pads every small file and adds ~18 MB to the image.
+Keep fragments and duplicate detection enabled when building XZ SquashFS images
+for raw NAND UBI volumes and write an empty block map placeholder so unaligned
+SquashFS blocks do not produce overlapping 4K ranges.
+
+diff --git a/squashfs_utils/mksquashfsimage.sh b/squashfs_utils/mksquashfsimage.sh
+index 8357415..acf2143 100755
+--- a/squashfs_utils/mksquashfsimage.sh
++++ b/squashfs_utils/mksquashfsimage.sh
+@@ -111,7 +111,11 @@ if [ -n "$FILE_CONTEXTS" ]; then
+   OPT="$OPT -context-file $FILE_CONTEXTS"
+ fi
+ if [ -n "$BLOCK_MAP_FILE" ]; then
+-  OPT="$OPT -block-map $BLOCK_MAP_FILE"
++  if [ "$COMPRESSOR" = "xz" ]; then
++    : > "$BLOCK_MAP_FILE"
++  else
++    OPT="$OPT -block-map $BLOCK_MAP_FILE"
++  fi
+ fi
+ if [ -n "$BLOCK_SIZE" ]; then
+   OPT="$OPT -b $BLOCK_SIZE"
+@@ -126,7 +130,11 @@ if [ -n "$WHITELIST_FILE" ]; then
+     OPT="$OPT -whitelist $WHITELIST_FILE"
+ fi
+ 
+-MAKE_SQUASHFS_CMD="mksquashfs $SRC_DIR/ $OUTPUT_FILE -no-progress -comp $COMPRESSOR $COMPRESSOR_OPT -no-exports -noappend -no-recovery -no-fragments -no-duplicates -android-fs-config $OPT"
++FRAG_OPT="-no-fragments -no-duplicates"
++if [ "$COMPRESSOR" = "xz" ]; then
++    FRAG_OPT=""
++fi
++MAKE_SQUASHFS_CMD="mksquashfs $SRC_DIR/ $OUTPUT_FILE -no-progress -comp $COMPRESSOR $COMPRESSOR_OPT -no-exports -noappend -no-recovery $FRAG_OPT -android-fs-config $OPT"
+ echo $MAKE_SQUASHFS_CMD
+ $MAKE_SQUASHFS_CMD
+ 

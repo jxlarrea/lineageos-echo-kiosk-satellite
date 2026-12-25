@@ -1,0 +1,90 @@
+PackageManager: Support large staged updates on compressed UBIFS userdata
+
+When PackageInstallerSession commits a staged session, base.apk and any
+extracted native libraries have already been written to /data/app/vmdl*.tmp and
+only need a directory rename. Avoid failing handleStartCopy with
+RECOMMEND_FAILED_INSUFFICIENT_STORAGE by checking for a second full copy of the
+staged APK in remaining free space.
+
+In addition, when ro.storage.compressed_userdata=1 is set on raw NAND UBIFS
+devices (where UBIFS compresses APKs and libraries with LZO/ZLIB and fallocate
+is unsupported), account for the 1.5x logical-to-physical capacity ratio in
+StorageManagerService.getAllocatableBytes and allocateBytes so large APK
+self-updates are not rejected pre-write when physical UBIFS space is sufficient.
+
+diff --git a/services/core/java/com/android/server/StorageManagerService.java b/services/core/java/com/android/server/StorageManagerService.java
+--- a/services/core/java/com/android/server/StorageManagerService.java
++++ b/services/core/java/com/android/server/StorageManagerService.java
+@@ -3901,11 +3901,15 @@
+                 cacheClearable = Math.max(0, cacheTotal - cacheReserved);
+             }
+ 
+-            if ((flags & StorageManager.FLAG_ALLOCATE_AGGRESSIVE) != 0) {
+-                return Math.max(0, (usable + cacheClearable) - fullReserved);
+-            } else {
+-                return Math.max(0, (usable + cacheClearable) - lowReserved);
++            final long reserved = ((flags & StorageManager.FLAG_ALLOCATE_AGGRESSIVE) != 0)
++                    ? fullReserved : lowReserved;
++            final long net = Math.max(0, (usable + cacheClearable) - reserved);
++            if ((flags & StorageManager.FLAG_ALLOCATE_CACHE_ONLY) == 0
++                    && Objects.equals(StorageManager.UUID_PRIVATE_INTERNAL, volumeUuid)
++                    && SystemProperties.getBoolean("ro.storage.compressed_userdata", false)) {
++                return net + (net / 2);
+             }
++            return net;
+         } catch (IOException e) {
+             throw new ParcelableException(e);
+         } finally {
+@@ -3934,7 +3938,13 @@
+         final long token = Binder.clearCallingIdentity();
+         try {
+             // Free up enough disk space to satisfy both the requested allocation
+-            // and our low disk warning space.
++            // and our low disk warning space. On transparently compressed UBIFS
++            // /data volumes, scale the pre-write physical target to match the
++            // 1.5x logical budget in getAllocatableBytes.
++            if (Objects.equals(StorageManager.UUID_PRIVATE_INTERNAL, volumeUuid)
++                    && SystemProperties.getBoolean("ro.storage.compressed_userdata", false)) {
++                bytes = (bytes * 2 + 2) / 3;
++            }
+             final File path = storage.findPathForUuid(volumeUuid);
+             if ((flags & StorageManager.FLAG_ALLOCATE_AGGRESSIVE) != 0) {
+                 bytes += storage.getStorageFullBytes(path);
+diff --git a/services/core/java/com/android/server/pm/PackageManagerService.java b/services/core/java/com/android/server/pm/PackageManagerService.java
+--- a/services/core/java/com/android/server/pm/PackageManagerService.java
++++ b/services/core/java/com/android/server/pm/PackageManagerService.java
+@@ -15262,6 +15262,15 @@
+             pkgLite = PackageManagerServiceUtils.getMinimalPackageInfo(mContext,
+                     origin.resolvedPath, installFlags, packageAbiOverride);
+ 
++            // A staged session has already written its APKs and extracted any
++            // native libraries into /data/app/vmdl*.tmp, so moving it into place
++            // takes no additional storage. Do not double-count the staged bytes
++            // against the remaining free space on small NAND volumes.
++            if (origin.staged && pkgLite.recommendedInstallLocation
++                    == PackageHelper.RECOMMEND_FAILED_INSUFFICIENT_STORAGE) {
++                pkgLite.recommendedInstallLocation = PackageHelper.RECOMMEND_INSTALL_INTERNAL;
++            }
++
+             if (DEBUG_INSTANT && ephemeral) {
+                 Slog.v(TAG, "pkgLite for install: " + pkgLite);
+             }
+diff --git a/services/core/java/com/android/server/pm/PackageDexOptimizer.java b/services/core/java/com/android/server/pm/PackageDexOptimizer.java
+--- a/services/core/java/com/android/server/pm/PackageDexOptimizer.java
++++ b/services/core/java/com/android/server/pm/PackageDexOptimizer.java
+@@ -122,6 +122,15 @@
+         if (!PLATFORM_PACKAGE_NAME.equals(pkg.getPackageName()) && !pkg.isHasCode()) {
+             return false;
+         }
++        // System apps are precompiled into the read-only SquashFS root image.
++        // User apps on compressed raw NAND UBIFS (Kiosk Satellite, whose Dart
++        // code is already AOT-compiled native ARM machine code in libapp.so)
++        // run their Java glue from base.apk instead of writing a 29 MB oat/arm
++        // copy onto /data/app at rest and a second 29 MB copy during updates.
++        if (!pkg.isSystem()
++                && SystemProperties.getBoolean("ro.storage.compressed_userdata", false)) {
++            return false;
++        }
+ 
+         return true;
+     }

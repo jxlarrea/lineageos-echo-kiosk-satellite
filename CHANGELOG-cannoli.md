@@ -1,0 +1,17 @@
+# Echo Dot (5th gen) changelog
+
+All notable changes to the Echo Dot (5th gen) (`cannoli`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Dot (3rd gen)](CHANGELOG-donut.md), [Echo (2nd gen)](CHANGELOG-radar.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
+
+## Unreleased
+
+### Added
+- **Initial LineageOS 18.1 Kiosk Satellite Edition port for the Echo Dot (5th gen)** (`cannoli`, model `C2N6L4`), with its own device tree in `sources/device/amazon/cannoli`.
+- **Linux 5.4.86 kernel port (`android_kernel_amazon_mt8519`)** from Amazon's Fire OS 6.5.7.5 GPL source release, configured for Android 11 with XZ SquashFS, UBIFS extended attributes, ConfigFS USB adb, ION system heap, zram swap, LP5036 light ring, TSL2540 ambient light sensor and out-of-tree MT7663 SDIO Wi-Fi and Bluetooth modules.
+- **FIT boot image packer (`mkfit.py`)** that packs the compiled kernel and ramdisk into `boot_a` alongside the stock hardware device trees for U-Boot verification.
+- **Single-slot SquashFS and UBIFS UBI layout (`cannoli-ubi`)** on the 512 MB SLC NAND flash: XZ-compressed SquashFS `system_a` (`735` LEBs), TWRP 3.7.0_9-0 preserved permanently in slot B (`boot_b` and `uboot_b`), `system_b` merged into dynamic compressed UBIFS `userdata` (`1,072` LEBs, auto-formatted with `max_leb_cnt = 2048`) and software slot switching (`cannoli-ubi set-slot a|b`) without unplugging power.
+- **Source-built audio HAL (`audio.primary.cannoli`)** driving the TAS2764 or MAX98396 speaker amplifier at 48 kHz stereo (kept out of standby between sounds while Bluetooth outputs still idle after 3 seconds) and the 3-microphone TLV320ADC5140 or AK5704 array at 16 kHz raw capture (`persist.cannoli.mic` selects microphone 0 to 2) with 25 dB analog preamp gain to match the Echo Dot (3rd gen) raw capture level, following the hardware privacy mute switch.
+- **Full-clock wall-powered CPU policy** keeping all four Cortex-A55 cores online on the `performance` governor (1.8 GHz) with PSCI core, cluster and MCUSYS power-off idle states disabled so only 1 us ARM WFI is used at idle.
+- **Echo Dot Kiosk Satellite Edition layer**: `BiscuitService`, `biscuit_service`, `biscuit-ledd` for the 12-LED ring, `sensors.biscuit.so` for the TSL2540 ambient light sensor, `cannoli-btmac` for the factory Bluetooth address from `/proc/idme/bt_mac_addr` and `ks-install` for automatic Kiosk Satellite installation and device owner setup.
+- **Amazon wake word engine service (`pryond`)** supporting both the single-file Fire OS 6.5.7.5 `libpryon.so` from the Dot 5's `gamer-firebreak` backup (`system_a.bin`) and the split Fire OS 6.5.7.4 32-bit library set in `/data/pryon`.
+- **In-RAM Kiosk Satellite self-updates and OS updates** for 512 MB NAND and 512 MB RAM: Kiosk Satellite self-updates stage in `/mnt/vendor/ks-updates` (`tmpfs`, empty at rest) with compressed UBIFS storage accounting in `PackageManagerService` and `StorageManagerService` and user-app `oat/arm` compilation skipped in `PackageDexOptimizer`, while `BiscuitService` and `cannoli-ota-apply` stop Android userspace before downloading and verifying signed OS updates in `/mnt/vendor/biscuit-ota` and flashing `system_a` and `boot_a` from PID 1 on `reboot,ota`.
+- **Documentation and checks**: [Echo Dot (5th gen) guide](docs/echo-dot-5th-gen.md), unlock and TWRP guides, `make cannoli`, `make check DEVICE=cannoli` and `make test` coverage.

@@ -12,7 +12,7 @@ Kiosk Satellite updates itself on its own. Its [custom repository](https://githu
 | `lineageos-echo-kiosk-satellite-<release>-<codename>.zip` | The release for each device you have, under the name GitHub gives it. |
 | `lineageos-echo-kiosk-satellite-<release>-<codename>.zip.sig` | The release signature for each zip. A release without it does not install. |
 
-The codenames are `biscuit` for the Echo Dot (2nd gen), `cronos` for the Echo Show 5 (2nd gen) and `crown` for the Echo Show 8 (1st gen).
+The codenames are `radar` for the Echo (2nd gen), `biscuit` for the Echo Dot (2nd gen), `donut` for the Echo Dot (3rd gen), `cannoli` for the Echo Dot (5th gen), `checkers` for the Echo Show 5 (1st gen), `cronos` for the Echo Show 5 (2nd gen), `crown` for the Echo Show 8 (1st gen) and `athena` for the Echo Show 8 (2nd gen).
 
 ## Mirror the newest releases
 

@@ -1,0 +1,20 @@
+ubifs: Allow auto-formatted volumes to grow up to 2048 LEBs
+
+When UBIFS auto-formats an empty UBI volume on first mount, it sets max_leb_cnt
+to the volume's current LEB count, preventing UBIFS from auto-expanding on mount
+if UBI_IOCRSVOL later grows the volume. Size max_leb_cnt for up to 2048 LEBs
+(covering the entire 512 MB SLC NAND) so userdata can expand across future
+layout adjustments without wiping /data.
+
+diff --git a/fs/ubifs/sb.c b/fs/ubifs/sb.c
+--- a/fs/ubifs/sb.c
++++ b/fs/ubifs/sb.c
+@@ -147,7 +147,7 @@
+ 
+ 	lpt_first = UBIFS_LOG_LNUM + log_lebs;
+ 	c->lsave_cnt = DEFAULT_LSAVE_CNT;
+-	c->max_leb_cnt = c->leb_cnt;
++	c->max_leb_cnt = max_t(int, c->leb_cnt, 2048);
+ 	err = ubifs_create_dflt_lpt(c, &main_lebs, lpt_first, &lpt_lebs,
+ 				    &big_lpt, hash_lpt);
+ 	if (err)

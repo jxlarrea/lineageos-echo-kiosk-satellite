@@ -1,0 +1,38 @@
+init: Run staged RAM OTA flasher on reboot,ota
+
+On the Echo Dot (5th gen), / is a read-only SquashFS volume (/dev/ubiblock0_9)
+and slot B holds TWRP without enough persistent /data headroom to store an OTA
+zip alongside Kiosk Satellite. Once BiscuitService verifies an OTA package in
+/mnt/vendor/biscuit-ota/update.zip, it stages the static cannoli-ubi flasher at
+/mnt/vendor/biscuit-ota/cannoli-ota-init and triggers reboot,ota.
+
+After DoReboot stops all services and unmounts writable partitions, exec the
+staged static binary in PID 1 so PID 1 releases its mmap on /dev/ubiblock0_9,
+pivots root into /mnt/vendor/biscuit-ota, flashes system_a and boot_a with
+readback verification and reboots.
+
+diff --git a/init/reboot.cpp b/init/reboot.cpp
+index 9e3f0f1..c2d8a45 100644
+--- a/init/reboot.cpp
++++ b/init/reboot.cpp
+@@ -738,6 +738,20 @@ static void DoReboot(unsigned int cmd, const std::string& reason, const std::str
+     reboot_monitor_run = false;
+     sem_post(&reboot_semaphore);
+ 
++    if (cmd == ANDROID_RB_RESTART2 && reboot_target == "ota" &&
++        access("/mnt/vendor/biscuit-ota/cannoli-ota-init", X_OK) == 0) {
++        LOG(INFO) << "Handing PID 1 to staged RAM OTA flasher";
++        KillAllProcesses();
++        ReapAnyOutstandingChildren();
++        (void)chdir("/mnt/vendor/biscuit-ota");
++        char* const argv[] = {const_cast<char*>("/mnt/vendor/biscuit-ota/cannoli-ota-init"),
++                              const_cast<char*>("apply-ota"),
++                              const_cast<char*>("/mnt/vendor/biscuit-ota/update.zip"),
++                              nullptr};
++        execv(argv[0], argv);
++        PLOG(ERROR) << "Failed to exec /mnt/vendor/biscuit-ota/cannoli-ota-init";
++    }
++
+     // Reboot regardless of umount status. If umount fails, fsck after reboot will fix it.
+     RebootSystem(cmd, reboot_target);
+     abort();

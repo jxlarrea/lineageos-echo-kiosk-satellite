@@ -19,8 +19,8 @@ STATE_FILE="$STATE_DIR/patches.sha256"
 TOUCHED_FILE="$STATE_DIR/touched-files"
 
 case "$DEVICE" in
-  crown|cronos|checkers|athena|biscuit|donut|radar) ;;
-  *) echo "ERROR: set DEVICE to crown, cronos, checkers, athena, biscuit, donut or radar" >&2; exit 1 ;;
+  crown|cronos|checkers|athena|biscuit|donut|radar|cannoli) ;;
+  *) echo "ERROR: set DEVICE to crown, cronos, checkers, athena, biscuit, donut, radar or cannoli" >&2; exit 1 ;;
 esac
 
 # The device whose patches and blobs this one builds on. The Echo (2nd gen)

@@ -1,0 +1,213 @@
+mksquashfs: Support XZ compression with AOSP liblzma
+
+AOSP builds mksquashfs and unsquashfs with gzip and lz4 only. The Echo Dot
+(5th gen) fits its read-only SquashFS system image inside a 227 MB UBI volume
+using XZ compression with ARM Thumb BCJ filtering. Link squashfs-tools against
+external/lzma (liblzma) and implement xz_comp_ops with the 7-Zip XZ encoder and
+decoder using CRC32 check blocks compatible with CONFIG_SQUASHFS_XZ.
+
+diff --git a/squashfs-tools/Android.bp b/squashfs-tools/Android.bp
+index 8e63865..b79c3f1 100644
+--- a/squashfs-tools/Android.bp
++++ b/squashfs-tools/Android.bp
+@@ -23,6 +23,7 @@ cc_defaults {
+         "-DCOMP_DEFAULT=\"lz4\"",
+         "-DGZIP_SUPPORT",
+         "-DLZ4_SUPPORT",
++        "-DXZ_SUPPORT",
+         "-DXATTR_SUPPORT",
+         "-DXATTR_DEFAULT",
+         "-Wno-unused-parameter",
+@@ -39,6 +40,7 @@ cc_defaults {
+     ],
+     static_libs: [
+         "liblz4",
++        "liblzma",
+         "libz",
+     ],
+ }
+@@ -66,6 +68,7 @@ cc_binary_host {
+         "gzip_wrapper.c",
+         "android.c",
+         "lz4_wrapper.c",
++        "xz_lzma_sdk_wrapper.c",
+     ],
+ }
+ 
+@@ -88,5 +91,6 @@ cc_binary_host {
+         "gzip_wrapper.c",
+         "android.c",
+         "lz4_wrapper.c",
++        "xz_lzma_sdk_wrapper.c",
+     ],
+ }
+diff --git a/squashfs-tools/xz_lzma_sdk_wrapper.c b/squashfs-tools/xz_lzma_sdk_wrapper.c
+new file mode 100644
+index 0000000..c7e8b12
+--- /dev/null
++++ b/squashfs-tools/xz_lzma_sdk_wrapper.c
+@@ -0,0 +1,164 @@
++/*
++ * SPDX-FileCopyrightText: 2026 The LineageOS Project
++ * SPDX-License-Identifier: GPL-2.0-only
++ *
++ * SquashFS XZ compressor wrapper backed by AOSP external/lzma (7-Zip SDK).
++ */
++
++#include <pthread.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <7zCrc.h>
++#include <Alloc.h>
++#include <Xz.h>
++#include <XzCrc64.h>
++#include <XzEnc.h>
++
++#include "compressor.h"
++#include "squashfs_fs.h"
++
++static pthread_once_t g_crc_once = PTHREAD_ONCE_INIT;
++
++static void init_crc_tables(void)
++{
++	CrcGenerateTable();
++	Crc64GenerateTable();
++}
++
++struct xz_sdk_stream {
++	uint32_t dict_size;
++	int datablock;
++};
++
++struct mem_in_stream {
++	ISeqInStream vt;
++	const uint8_t *data;
++	size_t size;
++	size_t pos;
++};
++
++struct mem_out_stream {
++	ISeqOutStream vt;
++	uint8_t *data;
++	size_t cap;
++	size_t pos;
++	int overflow;
++};
++
++static SRes mem_in_read(const ISeqInStream *p, void *buf, size_t *size)
++{
++	struct mem_in_stream *in = (struct mem_in_stream *)p;
++	size_t avail = in->size - in->pos;
++	if (*size > avail)
++		*size = avail;
++	if (*size > 0) {
++		memcpy(buf, in->data + in->pos, *size);
++		in->pos += *size;
++	}
++	return SZ_OK;
++}
++
++static size_t mem_out_write(const ISeqOutStream *p, const void *buf, size_t size)
++{
++	struct mem_out_stream *out = (struct mem_out_stream *)p;
++	if (size > out->cap - out->pos) {
++		out->overflow = 1;
++		return 0;
++	}
++	memcpy(out->data + out->pos, buf, size);
++	out->pos += size;
++	return size;
++}
++
++static int xz_sdk_init(void **strm, int block_size, int datablock)
++{
++	struct xz_sdk_stream *s;
++
++	pthread_once(&g_crc_once, init_crc_tables);
++
++	s = calloc(1, sizeof(*s));
++	if (!s)
++		return -1;
++	s->dict_size = block_size < 8192 ? 8192U : (uint32_t)block_size;
++	s->datablock = datablock;
++	*strm = s;
++	return 0;
++}
++
++static int xz_sdk_compress(void *strm, void *dest, void *src, int size,
++	int block_size, int *error)
++{
++	struct xz_sdk_stream *s = strm;
++	struct mem_in_stream in;
++	struct mem_out_stream out;
++	CXzProps props;
++	SRes res;
++
++	pthread_once(&g_crc_once, init_crc_tables);
++
++	in.vt.Read = mem_in_read;
++	in.data = (const uint8_t *)src;
++	in.size = (size_t)size;
++	in.pos = 0;
++
++	out.vt.Write = mem_out_write;
++	out.data = (uint8_t *)dest;
++	out.cap = (size_t)block_size;
++	out.pos = 0;
++	out.overflow = 0;
++
++	XzProps_Init(&props);
++	props.checkId = XZ_CHECK_CRC32;
++	if (s && s->datablock && size >= 64)
++		props.filterProps.id = XZ_ID_ARMT;
++	props.lzma2Props.lzmaProps.level = 6;
++	props.lzma2Props.lzmaProps.dictSize = s ? s->dict_size :
++		(block_size < 8192 ? 8192U : (uint32_t)block_size);
++	props.lzma2Props.lzmaProps.numThreads = 1;
++	props.lzma2Props.numBlockThreads_Reduced = 1;
++	props.lzma2Props.numBlockThreads_Max = 1;
++	props.lzma2Props.numTotalThreads = 1;
++	props.numTotalThreads = 1;
++
++	res = Xz_Encode(&out.vt, &in.vt, &props, NULL);
++	if (out.overflow)
++		return 0;
++	if (res != SZ_OK) {
++		*error = (int)res;
++		return -1;
++	}
++	return (int)out.pos;
++}
++
++static int xz_sdk_uncompress(void *dest, void *src, int size, int outsize,
++	int *error)
++{
++	CXzUnpacker unpacker;
++	SizeT dest_len = (SizeT)outsize;
++	SizeT src_len = (SizeT)size;
++	ECoderStatus status = CODER_STATUS_NOT_SPECIFIED;
++	SRes res;
++
++	pthread_once(&g_crc_once, init_crc_tables);
++	XzUnpacker_Construct(&unpacker, &g_Alloc);
++	res = XzUnpacker_CodeFull(&unpacker, (Byte *)dest, &dest_len,
++		(const Byte *)src, &src_len, CODER_FINISH_END, &status);
++	int finished = XzUnpacker_IsStreamWasFinished(&unpacker);
++	XzUnpacker_Free(&unpacker);
++
++	if (res == SZ_OK && finished && src_len == (SizeT)size)
++		return (int)dest_len;
++	*error = (int)res;
++	return -1;
++}
++
++struct compressor xz_comp_ops = {
++	.init = xz_sdk_init,
++	.compress = xz_sdk_compress,
++	.uncompress = xz_sdk_uncompress,
++	.id = XZ_COMPRESSION,
++	.name = "xz",
++	.supported = 1,
++};

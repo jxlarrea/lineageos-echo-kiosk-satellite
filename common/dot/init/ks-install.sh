@@ -18,7 +18,9 @@
 PKG=me.jxl.kiosk_satellite
 RELEASES=https://api.github.com/repos/jxlarrea/kiosk-satellite/releases/latest
 CERTS=/system/etc/security/cacerts
-APK=/data/local/tmp/kiosk-satellite.apk
+APK_STAGE=/data/local/tmp
+[ -d /mnt/vendor/ks-updates ] && APK_STAGE=/mnt/vendor/ks-updates
+APK=$APK_STAGE/kiosk-satellite.apk
 
 log() { /system/bin/log -t ks-install "$*"; }
 fetch() { curl -sSL --fail --capath "$CERTS" --connect-timeout 20 "$@"; }
@@ -81,6 +83,26 @@ for op in MANAGE_EXTERNAL_STORAGE SYSTEM_ALERT_WINDOW WRITE_SETTINGS GET_USAGE_S
     fi
 done
 dumpsys deviceidle whitelist "+$PKG" >/dev/null
+
+# On NAND devices that mount /mnt/vendor/ks-updates in tmpfs, route Kiosk
+# Satellite's self-update download folder there so update APKs do not compete
+# with PackageInstaller for /data space while using zero RAM at rest.
+if [ -d /mnt/vendor/ks-updates ]; then
+    rm -rf /mnt/vendor/ks-updates/* 2>/dev/null
+    pkg_uid=$(stat -c %u "/data/user/0/$PKG" 2>/dev/null)
+    if [ -n "$pkg_uid" ]; then
+        mkdir -p "/data/user/0/$PKG/cache"
+        chown "$pkg_uid:$pkg_uid" "/data/user/0/$PKG/cache" /mnt/vendor/ks-updates
+        chmod 0771 "/data/user/0/$PKG/cache"
+        chmod 0770 /mnt/vendor/ks-updates
+        if [ ! -L "/data/user/0/$PKG/cache/updates" ] || [ "$(readlink "/data/user/0/$PKG/cache/updates")" != "/mnt/vendor/ks-updates" ]; then
+            rm -rf "/data/user/0/$PKG/cache/updates"
+            ln -s /mnt/vendor/ks-updates "/data/user/0/$PKG/cache/updates"
+            chown -h "$pkg_uid:$pkg_uid" "/data/user/0/$PKG/cache/updates"
+        fi
+        restorecon -RF "/data/user/0/$PKG/cache" 2>/dev/null
+    fi
+fi
 
 # Device owner needs a device with no accounts, which a headless one has.
 # Setting it starts Kiosk Satellite for the first time, after the grants

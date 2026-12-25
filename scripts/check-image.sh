@@ -14,8 +14,8 @@ DEVICE="${DEVICE:-}"
 OUT="$TREE/out/target/product/$DEVICE"
 
 case "$DEVICE" in
-  biscuit|donut|radar|crown|cronos|checkers|athena) ;;
-  *) echo "ERROR: set DEVICE to biscuit, donut, radar, crown, cronos, checkers or athena" >&2; exit 2 ;;
+  biscuit|donut|radar|cannoli|crown|cronos|checkers|athena) ;;
+  *) echo "ERROR: set DEVICE to biscuit, donut, radar, cannoli, crown, cronos, checkers or athena" >&2; exit 2 ;;
 esac
 
 TARGET_FILES="${1:-$(ls "$OUT"/obj/PACKAGING/target_files_intermediates/lineage_"$DEVICE"-target_files-*.zip 2>/dev/null | head -n 1)}"
@@ -112,7 +112,7 @@ SHOW_PARTS=(
   "etc/echo-ota/"
 )
 
-if [[ "$DEVICE" == biscuit || "$DEVICE" == donut || "$DEVICE" == radar ]]; then
+if [[ "$DEVICE" == biscuit || "$DEVICE" == donut || "$DEVICE" == radar || "$DEVICE" == cannoli ]]; then
   must_have "${DOT_PARTS[@]}"
   must_not_have "${SHOW_PARTS[@]}"
   RELEASE_PROP_NAME=ro.biscuit.release
@@ -187,8 +187,8 @@ case "$DEVICE" in
   athena) must_have "${ATHENA_PARTS[@]}"; must_not_have "${AMZNAEC_PARTS[@]}" ;;
   biscuit|radar) must_not_have "${ATHENA_PARTS[@]}" ;;
   # The Echo Dot (3rd gen) has the MT7668's Bluetooth module too.
-  donut) for part in "${ATHENA_PARTS[@]}"; do
-      [[ "$part" == *btmtksdio* ]] || must_not_have "$part"
+  donut|cannoli) for part in "${ATHENA_PARTS[@]}"; do
+      [[ "$part" == *btmtksdio* || ( "$DEVICE" == cannoli && "$part" == *wlan_mt76x3_sdio* ) ]] || must_not_have "$part"
     done ;;
   *) must_have "${AMZNAEC_PARTS[@]}"; must_not_have "${ATHENA_PARTS[@]}" ;;
 esac
@@ -295,6 +295,42 @@ case "$DEVICE" in
         "lib/modules/wlan_mt76x8_sdio\.ko$" "bin/biscuit-ledd$"
       expect prop ro.biscuit.ota.dir /data/biscuit-ota
     fi
+    must_not_have "media/wallpaper\.png$"
+    expect default_prop ro.config.wallpaper ""
+    for height in 480 800; do
+      [[ "$(unzip -p "$TARGET_FILES" SYSTEM/media/bootanimation.zip | sha256sum)" != \
+         "$(sha256sum <"$REPO_ROOT/common/media/bootanimation-$height.zip")" ]] ||
+        fail "media/bootanimation.zip is the Echo Shows'"
+    done
+    ;;
+  cannoli)
+    # Slot B holds the headless TWRP installed during unlock. The UBI OTA zip
+    # writes system_a and boot_a through cannoli-ubi and never touches recovery
+    # or slot B.
+    OTA_FILES="$(unzip -Z1 "$OTA")"
+    grep -qi 'recovery' <<<"$OTA_FILES" && fail "the OTA zip has a recovery file"
+    SCRIPT="$(unzip -p "$OTA" META-INF/com/google/android/updater-script)"
+    grep -qi 'recovery' <<<"$SCRIPT" && fail "the OTA zip's updater-script touches recovery"
+    must_not_have "(.*/)?install-recovery\.sh$" "(.*/)?recovery-from-boot\.p$"
+    unzip -p "$TARGET_FILES" SYSTEM/vendor/etc/init/hw/init.mt8519.rc |
+      grep -A1 '^service vendor_flash_recovery /system/bin/true' | grep -q override ||
+      fail "init does not turn off vendor_flash_recovery"
+    grep -q '^VENDOR/' <<<"$FILES" && fail "has a vendor image, but the Dot has no vendor partition"
+    grep -q '^vendor' <<<"$OTA_FILES" && fail "the OTA zip has a vendor image"
+    grep -qx 'system.img' <<<"$OTA_FILES" || fail "the OTA zip has no raw SquashFS system.img"
+    grep -qx 'boot.img' <<<"$OTA_FILES" || fail "the OTA zip has no FIT boot.img"
+    grep -qx 'install/bin/cannoli-ubi' <<<"$OTA_FILES" || fail "the OTA zip has no cannoli-ubi helper"
+    must_have "vendor/lib/hw/audio\.primary\.cannoli\.so$" "vendor/lib/hw/sensors\.biscuit\.so$" \
+      "lib/modules/wlan_mt76x3_sdio\.ko$" "lib/modules/btmtksdio\.ko$" "bin/biscuit-ledd$" \
+      "bin/cannoli-ubi$" "bin/cannoli-ota-apply$"
+    must_not_have "system_ext/priv-app/Settings/" "system_ext/priv-app/StorageManager/" \
+      "product/media/audio/ringtones/" "fonts/Noto"
+    expect prop ro.biscuit.ota.dir /mnt/vendor/biscuit-ota
+    expect prop ro.biscuit.ota.state_dir /cache/biscuit-ota
+    expect prop ro.biscuit.ota.in_ram 1
+    expect prop ro.biscuit.ota.single_slot 1
+    expect prop ro.storage.compressed_userdata 1
+    expect prop ro.audio.flinger_standbytime_ms 4294967295
     must_not_have "media/wallpaper\.png$"
     expect default_prop ro.config.wallpaper ""
     for height in 480 800; do

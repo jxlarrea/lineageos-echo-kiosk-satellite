@@ -13,6 +13,7 @@
 <a href="https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/releases?q=athena"><img src="https://kiosksatellite.com/badges/echo/athena.svg" alt="Echo Show 8 (2nd gen) release"></a>
 <a href="https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/releases?q=biscuit"><img src="https://kiosksatellite.com/badges/echo/biscuit.svg" alt="Echo Dot (2nd gen) release"></a>
 <a href="https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/releases?q=donut"><img src="https://kiosksatellite.com/badges/echo/donut.svg" alt="Echo Dot (3rd gen) release"></a>
+<a href="https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/releases?q=cannoli"><img src="https://kiosksatellite.com/badges/echo/cannoli.svg" alt="Echo Dot (5th gen) release"></a>
 <a href="https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/releases?q=radar"><img src="https://kiosksatellite.com/badges/echo/radar.svg" alt="Echo (2nd gen) release"></a>
 </p>
 
@@ -29,6 +30,7 @@ LineageOS 18.1 (Android 11) images for Amazon Echo devices, tuned to run [Kiosk 
 | [Echo (2nd gen)](docs/echo-2nd-gen.md) | `radar` | XC56PY |
 | [Echo Dot (2nd gen)](docs/echo-dot.md) | `biscuit` | RS03QR |
 | [Echo Dot (3rd gen)](docs/echo-dot-3rd-gen.md) | `donut` | D9N29T |
+| [Echo Dot (5th gen)](docs/echo-dot-5th-gen.md) | `cannoli` | C2N6L4 |
 | [Echo Show 5 (1st gen)](docs/echo-show-5-1st-gen.md) | `checkers` | H23K37 |
 | [Echo Show 5 (2nd gen)](docs/echo-show-5.md) | `cronos` | C76N8S |
 | [Echo Show 8 (1st gen)](docs/echo-show-8.md) | `crown` | C7H6N3 |

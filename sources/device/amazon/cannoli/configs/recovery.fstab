@@ -1,0 +1,7 @@
+# Partition layout used by target-files packaging. cannoli's own update-binary
+# and cannoli-ota-apply write system_a and boot_a directly through cannoli-ubi.
+#<src>         <mnt_point>  <type>     <mnt_flags and options>  <fs_mgr_flags>
+/dev/ubiblock0_9  /         squashfs   ro                       defaults
+/dev/ubi0_7       /boot     emmc       defaults                 defaults
+ubi0:userdata     /data     ubifs      noatime,nosuid,nodev     defaults
+ubi0:cache        /cache    ubifs      noatime,nosuid,nodev     defaults

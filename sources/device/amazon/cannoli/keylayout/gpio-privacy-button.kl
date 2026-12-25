@@ -1,0 +1,3 @@
+# The hardware privacy switch on the Echo Dot (5th gen). It disconnects the
+# microphones in hardware and sends KEY_MUTE when toggled.
+key 113   MUTE

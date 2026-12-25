@@ -49,8 +49,10 @@ struct biscuit_poll_device {
     int flush_pending;
     int64_t delay_ns;
     char lux_path[PATH_MAX];
-    /* The TSL2540 found the lux, and its power follows activation. */
+    char iio_dir[PATH_MAX];
+    /* 1 for 0-0039 als_lux, 2 for IIO tsl2540 in_intensity0_raw. */
     int tsl2540;
+    float counts_per_lux;
 };
 
 static const struct sensor_t sSensorList[] = {{
@@ -72,22 +74,61 @@ static const struct sensor_t sSensorList[] = {{
     .reserved = {0},
 }};
 
-static void tsl2540_power(int on)
+static void tsl2540_power(const struct biscuit_poll_device *dev, int on)
 {
-    int fd = open(TSL2540_DIR "/als_power_state", O_WRONLY | O_CLOEXEC);
+    char path[PATH_MAX];
+    if (dev->tsl2540 == 2 && dev->iio_dir[0]) {
+        snprintf(path, sizeof(path), "%s/power_state", dev->iio_dir);
+    } else if (dev->tsl2540 == 1) {
+        strlcpy(path, TSL2540_DIR "/als_power_state", sizeof(path));
+    } else {
+        return;
+    }
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return;
     if (write(fd, on ? "1" : "0", 1) != 1) ALOGW("could not power the TSL2540 %s", on ? "on" : "off");
     close(fd);
 }
 
-static int find_lux_path(char *out, size_t out_len, int *tsl2540)
+static float read_idme_counts_per_lux(void)
+{
+    /* Factory calibration on the Echo Dot (5th gen): ams_400_0=<ch0_hex>,...
+     * recorded at 400 lux with gain 256 and integration time 0.700 s. */
+    FILE *f = fopen("/proc/idme/alscal", "r");
+    if (!f) return 37.5f;
+    char buf[256] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i] == '\0') buf[i] = ' ';
+    }
+    const char *p = strstr(buf, "ams_400_0=");
+    if (!p) return 37.5f;
+    unsigned int ch0_400 = 0;
+    if (sscanf(p + 10, "%x", &ch0_400) == 1 && ch0_400 >= 400) {
+        return (float)ch0_400 / 400.0f;
+    }
+    return 37.5f;
+}
+
+static int read_float_file(const char *path, float *out)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return -errno;
+    int ok = fscanf(f, "%f", out);
+    fclose(f);
+    return ok == 1 ? 0 : -EIO;
+}
+
+static int find_lux_path(struct biscuit_poll_device *dev)
 {
     static const char *const names[] = { "illuminance0_input", "in_illuminance0_input" };
     const char *fixed = IIO_DIR "/iio:device0/illuminance0_input";
     size_t n;
-    *tsl2540 = 0;
+    dev->tsl2540 = 0;
+    dev->iio_dir[0] = '\0';
     if (access(fixed, R_OK) == 0) {
-        strlcpy(out, fixed, out_len);
+        strlcpy(dev->lux_path, fixed, sizeof(dev->lux_path));
         return 0;
     }
 
@@ -100,18 +141,27 @@ static int find_lux_path(char *out, size_t out_len, int *tsl2540)
             for (n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
                 snprintf(path, sizeof(path), IIO_DIR "/%s/%s", de->d_name, names[n]);
                 if (access(path, R_OK) == 0) {
-                    strlcpy(out, path, out_len);
+                    strlcpy(dev->lux_path, path, sizeof(dev->lux_path));
                     closedir(dir);
                     return 0;
                 }
+            }
+            snprintf(path, sizeof(path), IIO_DIR "/%s/in_intensity0_raw", de->d_name);
+            if (access(path, R_OK) == 0) {
+                strlcpy(dev->lux_path, path, sizeof(dev->lux_path));
+                snprintf(dev->iio_dir, sizeof(dev->iio_dir), IIO_DIR "/%s", de->d_name);
+                dev->tsl2540 = 2;
+                dev->counts_per_lux = read_idme_counts_per_lux();
+                closedir(dir);
+                return 0;
             }
         }
         closedir(dir);
     }
 
     if (access(TSL2540_DIR "/als_lux", R_OK) == 0) {
-        strlcpy(out, TSL2540_DIR "/als_lux", out_len);
-        *tsl2540 = 1;
+        strlcpy(dev->lux_path, TSL2540_DIR "/als_lux", sizeof(dev->lux_path));
+        dev->tsl2540 = 1;
         return 0;
     }
     return -ENOENT;
@@ -120,22 +170,31 @@ static int find_lux_path(char *out, size_t out_len, int *tsl2540)
 static int read_lux(struct biscuit_poll_device *dev, float *lux)
 {
     if (!dev->lux_path[0]) {
-        if (find_lux_path(dev->lux_path, sizeof(dev->lux_path), &dev->tsl2540) < 0)
+        if (find_lux_path(dev) < 0)
             return -ENOENT;
         /* Found while active: it needs its power now. */
-        if (dev->tsl2540) tsl2540_power(dev->active);
-    }
-
-    FILE *f = fopen(dev->lux_path, "r");
-    if (!f) {
-        dev->lux_path[0] = '\0';
-        return -errno;
+        if (dev->tsl2540) tsl2540_power(dev, dev->active);
     }
 
     float value = 0.0f;
-    int ok = fscanf(f, "%f", &value);
-    fclose(f);
-    if (ok != 1) return -EIO;
+    int err = read_float_file(dev->lux_path, &value);
+    if (err < 0) {
+        dev->lux_path[0] = '\0';
+        return err;
+    }
+
+    if (dev->tsl2540 == 2 && dev->iio_dir[0]) {
+        char path[PATH_MAX];
+        float gain = 256.0f, itime = 0.700f;
+        snprintf(path, sizeof(path), "%s/in_intensity_calibscale", dev->iio_dir);
+        (void)read_float_file(path, &gain);
+        snprintf(path, sizeof(path), "%s/in_intensity_integration_time", dev->iio_dir);
+        (void)read_float_file(path, &itime);
+        if (gain <= 0.0f) gain = 256.0f;
+        if (itime <= 0.0f) itime = 0.700f;
+        float cpl = dev->counts_per_lux > 0.0f ? dev->counts_per_lux : 37.5f;
+        value = value * (256.0f / gain) * (0.700f / itime) / cpl;
+    }
 
     *lux = value < 0.0f ? 0.0f : value;
     return 0;
@@ -161,7 +220,7 @@ static int poll__activate(struct sensors_poll_device_t *d, int handle, int enabl
     struct biscuit_poll_device *dev = (struct biscuit_poll_device *)d;
     pthread_mutex_lock(&dev->lock);
     dev->active = enabled ? 1 : 0;
-    if (dev->tsl2540) tsl2540_power(dev->active);
+    if (dev->tsl2540) tsl2540_power(dev, dev->active);
     pthread_cond_signal(&dev->wake);
     pthread_mutex_unlock(&dev->lock);
     return 0;
@@ -274,7 +333,7 @@ static int open_sensors(const struct hw_module_t *module, const char *name,
     dev->delay_ns = DEFAULT_DELAY_NS;
     pthread_mutex_init(&dev->lock, NULL);
     pthread_cond_init(&dev->wake, NULL);
-    find_lux_path(dev->lux_path, sizeof(dev->lux_path), &dev->tsl2540);
+    find_lux_path(dev);
 
     *device = &dev->device.common;
     return 0;

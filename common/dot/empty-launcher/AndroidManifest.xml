@@ -12,11 +12,13 @@
          software: with hardware acceleration HWUI loads SwiftShader. -->
     <application
         android:process="system"
+        android:directBootAware="true"
         android:hardwareAccelerated="false"
         android:label="Echo Dot"
         android:theme="@style/AppTheme">
         <activity
             android:name=".EmptyLauncherActivity"
+            android:directBootAware="true"
             android:excludeFromRecents="true"
             android:exported="true">
             <intent-filter>

@@ -10,7 +10,7 @@ It is [jxlarrea](https://github.com/jxlarrea)'s own port, with its own device tr
 ## What the image does
 
 - **A raw microphone for Kiosk Satellite.** Kiosk Satellite hears one of the three microphones as captured, with nothing removed from it. Its own echo canceller then sees the speaker's echo at a fixed delay. See [Voice](#voice) and [Volume](#volume) for the levels that work best.
-- **Its own audio driver layer.** The image drives the TAS2764 speaker amplifier and the TLV320ADC5140 microphone converter with an audio HAL written for this Dot. It uses none of Fire OS's audio libraries.
+- **Its own audio driver layer, equalized for the speaker.** The image drives the TAS2764 or MAX98396 speaker amplifier and the TLV320ADC5140 or AK5704 microphone converter with an audio HAL written for this Dot. It uses none of Fire OS's audio libraries, shapes the 44 mm speaker's response and lifts quiet bass without overdriving loud playback. See [Speaker](#speaker).
 - **Single-slot SquashFS and UBIFS storage layout.** The Dot has 512 MB of raw SLC NAND flash. The image compresses `/system` with XZ SquashFS in `system_a`, leaves headless TWRP untouched in slot B (`boot_b` and `uboot_b`) and merges `system_b` into compressed UBIFS `/data` so Kiosk Satellite and its data fit comfortably.
 - **Kiosk Satellite on first boot and in-place app updates.** Once the Dot is on Wi-Fi, the latest Kiosk Satellite release is downloaded into RAM, installed, given every permission it needs and made the device owner. Self-updates stage in `/mnt/vendor/ks-updates` in RAM (empty at rest) so update downloads do not compete with `/data` flash space.
 - **In-RAM system updates.** BiscuitService finds new releases of this image and hands the download, signature check and flash to a low-RAM updater that stops Android userspace while keeping Wi-Fi connected, verifies the release in `/mnt/vendor/biscuit-ota` and flashes `system_a` and `boot_a` from PID 1 without touching TWRP in slot B. Kiosk Satellite shows updates in its remote admin and as a **Firmware** update in Home Assistant.
@@ -102,11 +102,44 @@ BiscuitService checks for a new release a minute after every boot. Kiosk Satelli
 
 ### Volume
 
-Keep the Dot's master volume at 80% and Kiosk Satellite's assistant and intercom volumes at 100%, with its media player volume at 85%. Turn music down in Kiosk Satellite or Music Assistant rather than with the Dot's master volume. To set the master volume to 80% from adb:
+Leave Kiosk Satellite's equalizer off on the Dot. The image already corrects the speaker and lifts quiet bass, so an equalizer on top adds to both. See [Speaker](#speaker).
+
+To set the Dot's master volume from adb, from 0 to 15:
 
 ```sh
-adb shell biscuit_service volume set 12
+adb shell biscuit_service volume set 15
 ```
+
+### Speaker
+
+The audio HAL mixes stereo to mono so neither channel is lost on the single speaker, filters out deep sub-bass below 68 Hz that the 44 mm cone cannot radiate and shapes the response with six filters fitted to a 30 cm on-axis sweep of the Dot:
+
+| Filter | What it does |
+| --- | --- |
+| Low shelf at 175 Hz, +8 dB | Warmth below 200 Hz where the sealed enclosure rolls off. This shelf follows the bass level |
+| 620 Hz, +4.4 dB | Fills the lower-midrange valley from 400 to 950 Hz |
+| 1.62 kHz, -2.8 dB | Smooths the lower shoulder of the upper-midrange rise |
+| 3.16 kHz, -12 dB | Takes out the broad cone breakup peak that makes the speaker sound tinny and harsh |
+| 5.7 kHz, +4.5 dB | Restores treble softened by the fabric shell |
+| 8.72 kHz, -7.7 dB | Cuts the narrow metallic dome breakup peak |
+
+Whatever boost the filters add at 0 dBFS, the HAL takes out of the digital samples as headroom while keeping the TAS2764 or MAX98396 output stage at Fire OS's 12 V supply ceiling, so full-scale chimes and loud music never clip the amplifier at full volume.
+
+The 175 Hz bass shelf follows the level. Quiet playback gets the full 8 dB lift. As bass approaches `persist.cannoli.spk_bass_limit_db` (-8 dBFS unless changed), the lift fades out down to 0 dB at full volume instead of running a fast multiband compressor that would disturb Kiosk Satellite's echo canceller:
+
+```sh
+adb shell setprop persist.cannoli.spk_bass_limit_db -8
+```
+
+To use filters of your own, list up to eight as `frequency:gain:Q`, separated by commas. An `l` or an `h` in front of the frequency makes a filter a low or a high shelf. The gain goes from -12 to 12 dB and Q from 0.3 to 10. The first command sets the image's own filters as a list to start from. The second turns all filters off and the third goes back to the image's own:
+
+```sh
+adb shell setprop persist.cannoli.spk_correction "l175:8:0.7071,620:4.4:0.7,1620:-2.8:1.3,3160:-12:1.7,5700:4.5:2.1,8720:-7.7:3.9"
+adb shell setprop persist.cannoli.spk_correction 0
+adb shell "setprop persist.cannoli.spk_correction ''"
+```
+
+The first low shelf in your list with a gain above 0 follows the level like the image's own. `persist.cannoli.spk_hpf_hz` changes the sub-bass high-pass corner in Hz from 20 to 400 (68 unless set, `0` turns it off) and `persist.cannoli.spk_gain_db` shifts the hardware amplifier gain from -12 to 4 dB (0 unless set). Positive `persist.cannoli.spk_gain_db` values push the amplifier past its 12 V supply rail on full-scale chimes at maximum volume. Changes apply within a second while audio plays and stay across restarts and updates.
 
 ### Voice
 

@@ -5,6 +5,7 @@ All notable changes to the Echo Dot (2nd gen) (`biscuit`) image are documented h
 ## Unreleased
 
 ### Fixed
+- **pryond loads Pryon libraries with extra dependencies** ([kiosk-satellite#2146](https://github.com/jxlarrea/kiosk-satellite/issues/2146)). pryond loaded a fixed list of 14 helper libraries before `libpryon.so`, so a Pryon dump from a newer Fire OS build that also linked `libace_common.so` and `libacenna_client.so` reported `"available":true` in `pryond status` and then failed to load. pryond now reads each library's `DT_NEEDED` dependencies directly, reports any missing dependency in `pryond status`, loads every non-system dependency from `/data/pryon/lib` in order and writes load errors to logcat under `pryond`.
 - **Listing the mixer controls no longer breaks the sound.** Reading every mixer control over adb, as `tinymix` does without arguments, started a headphone calibration in the kernel. It took over the playback buffer while the speaker output was open, and from then on the Dot played a loud buzz until it restarted. The kernel no longer runs that calibration, which measured an output the Dot does not have.
 
 ## 2026.12.5 - 2026-12-23

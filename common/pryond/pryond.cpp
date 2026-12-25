@@ -75,6 +75,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <ftw.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -86,11 +87,18 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
+#ifdef __ANDROID__
 #include <cutils/sockets.h>
 #include <log/log.h>
+#else
+#define ALOGW(...) do { fprintf(stderr, "W/pryond: " __VA_ARGS__); fprintf(stderr, "\n"); } while (0)
+#define ALOGE(...) do { fprintf(stderr, "E/pryond: " __VA_ARGS__); fprintf(stderr, "\n"); } while (0)
+static int android_get_control_socket(const char*) { return -1; }
+#endif
 #include <json/json.h>
 
 #define PRYON_DIR "/data/pryon"
@@ -337,10 +345,186 @@ static std::vector<std::pair<std::string, std::string> > read_locales() {
     return out;
 }
 
-// The libraries a model's pryon.config loads by their full path, such as
-// /system/lib/libtvm_modelops_ww_v5_cnet.so, that cannot be read. The image
-// links that one to /data/pryon/lib.
-static std::vector<std::string> missing_model_libs(const std::string& dir) {
+// Reads the DT_NEEDED entries of an ELF shared library matching this binary's
+// word size (32-bit on Echo images, 64-bit in host tests). Returns false when
+// the file cannot be read or is not a valid shared object for this architecture.
+template <typename Ehdr, typename Phdr, typename Dyn, typename Off, typename Addr, typename Word>
+static bool read_dt_needed_typed(FILE* f, std::vector<std::string>* needed) {
+    Ehdr eh;
+    if (fseek(f, 0, SEEK_SET) || fread(&eh, 1, sizeof(eh), f) != sizeof(eh) ||
+        eh.e_type != ET_DYN || eh.e_phentsize != sizeof(Phdr) ||
+        eh.e_phnum == 0 || eh.e_phnum > 128) {
+        return false;
+    }
+    std::vector<Phdr> phdrs(eh.e_phnum);
+    if (fseek(f, (long)eh.e_phoff, SEEK_SET) ||
+        fread(&phdrs[0], sizeof(Phdr), eh.e_phnum, f) != eh.e_phnum) {
+        return false;
+    }
+    Off dyn_off = 0;
+    Word dyn_sz = 0;
+    for (size_t i = 0; i < phdrs.size(); ++i) {
+        if (phdrs[i].p_type == PT_DYNAMIC) {
+            dyn_off = phdrs[i].p_offset;
+            dyn_sz = phdrs[i].p_filesz;
+            break;
+        }
+    }
+    size_t dyn_count = dyn_sz / sizeof(Dyn);
+    if (!dyn_off || !dyn_count || dyn_count > 16384) return false;
+    std::vector<Dyn> dyns(dyn_count);
+    if (fseek(f, (long)dyn_off, SEEK_SET) ||
+        fread(&dyns[0], sizeof(Dyn), dyn_count, f) != dyn_count) {
+        return false;
+    }
+    Addr str_vaddr = 0;
+    Word str_sz = 0;
+    bool have_str = false;
+    for (size_t i = 0; i < dyns.size(); ++i) {
+        if (dyns[i].d_tag == DT_NULL) break;
+        if (dyns[i].d_tag == DT_STRTAB) {
+            str_vaddr = dyns[i].d_un.d_ptr;
+            have_str = true;
+        } else if (dyns[i].d_tag == DT_STRSZ) {
+            str_sz = dyns[i].d_un.d_val;
+        }
+    }
+    if (!have_str) return true;
+    Off str_off = 0;
+    Word max_sz = 0;
+    for (size_t i = 0; i < phdrs.size(); ++i) {
+        if (phdrs[i].p_type == PT_LOAD && str_vaddr >= phdrs[i].p_vaddr &&
+            str_vaddr < phdrs[i].p_vaddr + phdrs[i].p_filesz) {
+            Word delta = (Word)(str_vaddr - phdrs[i].p_vaddr);
+            str_off = phdrs[i].p_offset + delta;
+            max_sz = phdrs[i].p_filesz - delta;
+            break;
+        }
+    }
+    if (!max_sz) return false;
+    if (!str_sz || str_sz > max_sz) str_sz = max_sz;
+    if (str_sz > (16u << 20)) str_sz = 16u << 20;
+    std::vector<char> strtab(str_sz + 1, '\0');
+    if (fseek(f, (long)str_off, SEEK_SET) || fread(&strtab[0], 1, str_sz, f) != str_sz) {
+        return false;
+    }
+    for (size_t i = 0; i < dyns.size(); ++i) {
+        if (dyns[i].d_tag == DT_NULL) break;
+        if (dyns[i].d_tag == DT_NEEDED && (Word)dyns[i].d_un.d_val < str_sz) {
+            const char* s = &strtab[(size_t)dyns[i].d_un.d_val];
+            if (*s) needed->push_back(s);
+        }
+    }
+    return true;
+}
+
+static bool read_dt_needed(const std::string& path, std::vector<std::string>* needed) {
+    needed->clear();
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    unsigned char ident[EI_NIDENT];
+    if (fread(ident, 1, sizeof(ident), f) != sizeof(ident) ||
+        memcmp(ident, ELFMAG, SELFMAG) != 0 || ident[EI_DATA] != ELFDATA2LSB) {
+        fclose(f);
+        return false;
+    }
+    unsigned char want_class = (sizeof(void*) == 8) ? ELFCLASS64 : ELFCLASS32;
+    bool ok = false;
+    if (ident[EI_CLASS] == want_class) {
+        if (want_class == ELFCLASS64) {
+            ok = read_dt_needed_typed<Elf64_Ehdr, Elf64_Phdr, Elf64_Dyn,
+                                      Elf64_Off, Elf64_Addr, Elf64_Xword>(f, needed);
+        } else {
+            ok = read_dt_needed_typed<Elf32_Ehdr, Elf32_Phdr, Elf32_Dyn,
+                                      Elf32_Off, Elf32_Addr, Elf32_Word>(f, needed);
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+// Core runtime libraries that must always come from the OS linker even if a
+// user copied Fire OS system libraries into /data/pryon/lib.
+static bool is_core_os_lib(const std::string& name) {
+    static const char* const kCore[] = {
+        "libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "ld-android.so",
+        "libdl_android.so", "libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0",
+        "librt.so.1", "libgcc_s.so.1",
+    };
+    for (size_t i = 0; i < sizeof(kCore) / sizeof(*kCore); ++i)
+        if (name == kCore[i]) return true;
+    return !name.compare(0, 9, "ld-linux-") || !name.compare(0, 11, "ld-linux.so");
+}
+
+// Whether the OS provides this library in a standard system search path,
+// excluding symlinks such as /system/lib/libtvm_modelops_ww_v5_cnet.so that
+// point back into /data.
+static bool is_system_lib(const std::string& name) {
+    if (is_core_os_lib(name)) return true;
+    static const char* const kDirs[] = {
+#ifdef __ANDROID__
+        "/system/lib", "/system/system_ext/lib", "/system/product/lib",
+        "/apex/com.android.runtime/lib/bionic",
+#else
+        "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64",
+        "/lib", "/usr/lib",
+#endif
+    };
+    for (size_t i = 0; i < sizeof(kDirs) / sizeof(*kDirs); ++i) {
+        std::string path = std::string(kDirs[i]) + "/" + name;
+        if (access(path.c_str(), R_OK) != 0) continue;
+        char resolved[PATH_MAX];
+        if (realpath(path.c_str(), resolved) && strncmp(resolved, "/data/", 6) == 0) continue;
+        return true;
+    }
+    return false;
+}
+
+// Walks DT_NEEDED recursively so every non-system dependency under g_lib_dir
+// appears in order ahead of the library that needs it, regardless of which
+// Fire OS build the user extracted (single-file 6.5.7.5, 15-library 6.5.7.4
+// or newer builds linking libace_common.so and libacenna_client.so).
+static void collect_lib_deps(const std::string& label, const std::string& path, bool include_self,
+                             std::set<std::string>* visited, std::set<std::string>* missing_set,
+                             std::vector<std::string>* order, std::vector<std::string>* missing) {
+    if (visited->count(path)) return;
+    visited->insert(path);
+    std::vector<std::string> needed;
+    if (!read_dt_needed(path, &needed)) {
+        if (!missing_set->count(label)) {
+            missing_set->insert(label);
+            missing->push_back(label);
+        }
+        return;
+    }
+    for (size_t i = 0; i < needed.size(); ++i) {
+        const std::string& dep = needed[i];
+        if (dep.find('/') != std::string::npos) {
+            if (access(dep.c_str(), R_OK) != 0) {
+                if (!missing_set->count(dep)) {
+                    missing_set->insert(dep);
+                    missing->push_back(dep);
+                }
+            } else {
+                collect_lib_deps(dep, dep, true, visited, missing_set, order, missing);
+            }
+            continue;
+        }
+        if (is_core_os_lib(dep)) continue;
+        std::string local = g_lib_dir + "/" + dep;
+        if (access(local.c_str(), R_OK) == 0) {
+            collect_lib_deps(dep, local, true, visited, missing_set, order, missing);
+        } else if (!is_system_lib(dep)) {
+            if (!missing_set->count(dep)) {
+                missing_set->insert(dep);
+                missing->push_back(dep);
+            }
+        }
+    }
+    if (include_self) order->push_back(path);
+}
+
+static std::vector<std::string> model_config_libs(const std::string& dir) {
     std::vector<std::string> out;
     std::string cfg = read_file(dir + "/pryon.config");
     size_t at = 0;
@@ -351,8 +535,32 @@ static std::vector<std::string> missing_model_libs(const std::string& dir) {
         std::string path = cfg.substr(at, end - at);
         at = end;
         if (path.find_first_of(std::string("\0\"\n ", 4)) != std::string::npos) continue;
-        if (access(path.c_str(), R_OK) && std::find(out.begin(), out.end(), path) == out.end())
-            out.push_back(path);
+        if (std::find(out.begin(), out.end(), path) == out.end()) out.push_back(path);
+    }
+    return out;
+}
+
+// The libraries a model's pryon.config loads by their full path, such as
+// /system/lib/libtvm_modelops_ww_v5_cnet.so, or their DT_NEEDED dependencies
+// in /data/pryon/lib that cannot be read.
+static std::vector<std::string> missing_model_libs(const std::string& dir) {
+    std::vector<std::string> out, order;
+    std::vector<std::string> paths = model_config_libs(dir);
+    std::set<std::string> visited, missing_set;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (access(paths[i].c_str(), R_OK)) {
+            if (!missing_set.count(paths[i])) {
+                missing_set.insert(paths[i]);
+                out.push_back(paths[i]);
+            }
+            continue;
+        }
+        std::vector<std::string> deps_missing;
+        collect_lib_deps(paths[i], paths[i], false, &visited, &missing_set, &order, &deps_missing);
+        for (size_t j = 0; j < deps_missing.size(); ++j) {
+            const std::string& m = deps_missing[j];
+            out.push_back(m.find('/') == std::string::npos ? (g_lib_dir + "/" + m) : m);
+        }
     }
     return out;
 }
@@ -482,132 +690,101 @@ static void on_result(const char* decoder, void* result) {
               ",\"accepted\":" + (accepted ? "true" : "false") + "," + nums);
 }
 
-// Pryon's helper libraries in Fire OS 6.5.7.4, each after the ones it needs.
-// Fire OS 6.5.7.5 links them into libpryon.so itself, so they are needed only
-// when libpryon.so lists one of them in DT_NEEDED.
-static const char* helper_libs[] = {
-    "libc++_shared.so", "libfst.so", "libfstfar.so", "libfstscript.so", "libfstngram.so",
-    "libpugixml.so", "libpryonConfig.so", "libwatermars.so", "libAFEMetadataDecoder.so",
-    "libNeMoRt.so", "libnemort-cnpy.so", "libacsl.so", "libblu_native_toolkit.so",
-    "libgrxml_parser.so",
-};
-
-static bool is_helper_lib(const char* name) {
-    for (size_t i = 0; i < sizeof(helper_libs) / sizeof(*helper_libs); ++i)
-        if (!strcmp(name, helper_libs[i])) return true;
-    return false;
-}
-
-// Whether libpryon.so dynamically links any of the Fire OS 6.5.7.4 helper
-// libraries rather than carrying them inside itself as Fire OS 6.5.7.5 does.
-static bool needs_helper_libs(const std::string& path) {
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return false;
-    Elf32_Ehdr eh;
-    if (fread(&eh, 1, sizeof(eh), f) != sizeof(eh) ||
-        memcmp(eh.e_ident, ELFMAG, SELFMAG) || eh.e_ident[EI_CLASS] != ELFCLASS32 ||
-        eh.e_phentsize != sizeof(Elf32_Phdr) || eh.e_phnum == 0 || eh.e_phnum > 64) {
-        fclose(f);
-        return true;
-    }
-    std::vector<Elf32_Phdr> phdrs(eh.e_phnum);
-    if (fseek(f, eh.e_phoff, SEEK_SET) ||
-        fread(&phdrs[0], sizeof(Elf32_Phdr), eh.e_phnum, f) != eh.e_phnum) {
-        fclose(f);
-        return true;
-    }
-    Elf32_Off dyn_off = 0;
-    Elf32_Word dyn_sz = 0;
-    for (size_t i = 0; i < phdrs.size(); ++i) {
-        if (phdrs[i].p_type == PT_DYNAMIC) {
-            dyn_off = phdrs[i].p_offset;
-            dyn_sz = phdrs[i].p_filesz;
-            break;
-        }
-    }
-    size_t dyn_count = dyn_sz / sizeof(Elf32_Dyn);
-    if (!dyn_off || !dyn_count || dyn_count > 4096) { fclose(f); return true; }
-    std::vector<Elf32_Dyn> dyns(dyn_count);
-    if (fseek(f, dyn_off, SEEK_SET) ||
-        fread(&dyns[0], sizeof(Elf32_Dyn), dyn_count, f) != dyn_count) {
-        fclose(f);
-        return true;
-    }
-    Elf32_Addr str_vaddr = 0;
-    Elf32_Word str_sz = 0;
-    for (size_t i = 0; i < dyns.size(); ++i) {
-        if (dyns[i].d_tag == DT_STRTAB) str_vaddr = dyns[i].d_un.d_val;
-        else if (dyns[i].d_tag == DT_STRSZ) str_sz = dyns[i].d_un.d_val;
-    }
-    Elf32_Off str_off = 0;
-    Elf32_Word max_sz = 0;
-    for (size_t i = 0; i < phdrs.size(); ++i) {
-        if (phdrs[i].p_type == PT_LOAD && str_vaddr >= phdrs[i].p_vaddr &&
-            str_vaddr < phdrs[i].p_vaddr + phdrs[i].p_filesz) {
-            Elf32_Word delta = str_vaddr - phdrs[i].p_vaddr;
-            str_off = phdrs[i].p_offset + delta;
-            max_sz = phdrs[i].p_filesz - delta;
-            break;
-        }
-    }
-    if (!max_sz) { fclose(f); return true; }
-    if (!str_sz || str_sz > max_sz) str_sz = max_sz;
-    if (str_sz > (1u << 20)) str_sz = 1u << 20;
-    std::vector<char> strtab(str_sz + 1, '\0');
-    if (fseek(f, str_off, SEEK_SET) || fread(&strtab[0], 1, str_sz, f) != str_sz) {
-        fclose(f);
-        return true;
-    }
-    fclose(f);
-    for (size_t i = 0; i < dyns.size(); ++i) {
-        if (dyns[i].d_tag == DT_NEEDED && dyns[i].d_un.d_val < str_sz &&
-            is_helper_lib(&strtab[dyns[i].d_un.d_val]))
-            return true;
-    }
-    return false;
-}
-
-// The libraries that are not there or cannot be read.
+// The libraries that are not there, cannot be read or are not valid shared
+// objects for this architecture.
 static std::vector<std::string> missing_libs() {
-    std::vector<std::string> out;
+    std::vector<std::string> out, order;
     std::string pryon = g_lib_dir + "/libpryon.so";
-    bool have_pryon = !access(pryon.c_str(), R_OK);
-    bool check_helpers = have_pryon && needs_helper_libs(pryon);
-    if (!have_pryon) {
-        for (size_t i = 0; i < sizeof(helper_libs) / sizeof(*helper_libs); ++i)
-            if (!access((g_lib_dir + "/" + helper_libs[i]).c_str(), R_OK)) { check_helpers = true; break; }
+    if (access(pryon.c_str(), R_OK) != 0) {
+        out.push_back("libpryon.so");
+        return out;
     }
-    if (check_helpers) {
-        for (size_t i = 0; i < sizeof(helper_libs) / sizeof(*helper_libs); ++i)
-            if (access((g_lib_dir + "/" + helper_libs[i]).c_str(), R_OK)) out.push_back(helper_libs[i]);
-    }
-    if (!have_pryon) out.push_back("libpryon.so");
+    std::set<std::string> visited, missing_set;
+    collect_lib_deps("libpryon.so", pryon, true, &visited, &missing_set, &order, &out);
     return out;
 }
 
-#define SYM(var, name) \
-    if (!(*(void**)&var = dlsym(lib, name))) { fprintf(stderr, "missing %s\n", name); return false; }
+static std::set<std::string> g_loaded_paths;
 
-// An app cannot point the linker at a library folder, and neither can this
-// daemon without LD_LIBRARY_PATH, so each library is loaded by its full path
-// after the ones it needs.
-static bool load_pryon() {
-    if (g_loaded) return true;
-    std::string pryon = g_lib_dir + "/libpryon.so";
-    if (needs_helper_libs(pryon)) {
-        for (size_t i = 0; i < sizeof(helper_libs) / sizeof(*helper_libs); ++i) {
-            std::string path = g_lib_dir + "/" + helper_libs[i];
-            if (!dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL)) {
-                fprintf(stderr, "dlopen %s: %s\n", path.c_str(), dlerror());
-                return false;
-            }
-        }
+static void* load_shared_lib(const std::string& path, std::string* why) {
+    void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if (!h) {
+        const char* err = dlerror();
+        std::string msg = "dlopen " + path + ": " + (err ? err : "unknown error");
+        fprintf(stderr, "%s\n", msg.c_str());
+        ALOGE("%s", msg.c_str());
+        if (why) *why = msg;
+        return NULL;
     }
-    void* lib = dlopen(pryon.c_str(), RTLD_NOW | RTLD_GLOBAL);
-    if (!lib) {
-        fprintf(stderr, "dlopen %s: %s\n", pryon.c_str(), dlerror());
+    g_loaded_paths.insert(path);
+    return h;
+}
+
+static bool preload_model_dep_libs(const std::string& dir, std::string* why) {
+    std::vector<std::string> paths = model_config_libs(dir);
+    std::set<std::string> visited, missing_set;
+    std::vector<std::string> order, missing;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (access(paths[i].c_str(), R_OK) != 0) continue;
+        collect_lib_deps(paths[i], paths[i], false, &visited, &missing_set, &order, &missing);
+    }
+    if (!missing.empty()) {
+        std::string msg = "missing " + missing[0];
+        fprintf(stderr, "%s\n", msg.c_str());
+        ALOGE("%s", msg.c_str());
+        if (why) *why = msg;
         return false;
     }
+    for (size_t i = 0; i < order.size(); ++i) {
+        if (g_loaded_paths.count(order[i])) continue;
+        if (!load_shared_lib(order[i], why)) return false;
+    }
+    return true;
+}
+
+#define SYM(var, name) \
+    do { \
+        if (!(*(void**)&var = dlsym(lib, name))) { \
+            std::string msg = std::string("missing symbol ") + (name); \
+            fprintf(stderr, "%s\n", msg.c_str()); \
+            ALOGE("%s", msg.c_str()); \
+            if (why) *why = msg; \
+            return false; \
+        } \
+    } while (0)
+
+// An app cannot point the linker at a library folder, and neither can this
+// daemon without LD_LIBRARY_PATH, so libpryon.so and its transitive DT_NEEDED
+// dependencies under /data/pryon/lib are loaded by full path in dependency
+// order.
+static bool load_pryon(std::string* why) {
+    if (g_loaded) return true;
+    std::string pryon = g_lib_dir + "/libpryon.so";
+    if (access(pryon.c_str(), R_OK) != 0) {
+        std::string msg = "cannot read " + pryon;
+        fprintf(stderr, "%s\n", msg.c_str());
+        ALOGE("%s", msg.c_str());
+        if (why) *why = msg;
+        return false;
+    }
+    std::set<std::string> visited, missing_set;
+    std::vector<std::string> order, missing;
+    collect_lib_deps("libpryon.so", pryon, true, &visited, &missing_set, &order, &missing);
+    if (!missing.empty()) {
+        std::string msg = "missing or unreadable " + missing[0];
+        fprintf(stderr, "%s\n", msg.c_str());
+        ALOGE("%s", msg.c_str());
+        if (why) *why = msg;
+        return false;
+    }
+    void* lib = NULL;
+    for (size_t i = 0; i < order.size(); ++i) {
+        if (order[i] != pryon && g_loaded_paths.count(order[i])) continue;
+        void* h = load_shared_lib(order[i], why);
+        if (!h) return false;
+        if (order[i] == pryon) lib = h;
+    }
+    if (!lib) return false;
     SYM(p_set_log, "PryonApi_SetLoggingCallback");
     SYM(p_set_result, "PryonApi_SetEnumeratedResultCallback");
     SYM(p_model_new, "PryonModelSet_New");
@@ -661,18 +838,28 @@ static void stop(Session& s) {
 }
 
 static void error(const std::string& message) {
+    ALOGE("%s", message.c_str());
     send_line("{\"event\":\"error\",\"message\":" + quote(message) + "}");
 }
 
 static void start(Session& s, const std::string& wanted) {
     stop(s);
-    if (!load_pryon()) { error("cannot load Pryon from " + g_lib_dir); return; }
+    std::string why;
+    if (!load_pryon(&why)) {
+        error("cannot load Pryon from " + g_lib_dir + (why.empty() ? "" : " (" + why + ")"));
+        return;
+    }
     Skipped skipped;
     std::vector<Model> models = find_models(&skipped);
     std::vector<std::string> started;
     for (size_t i = 0; i < models.size(); ++i) {
         const Model& m = models[i];
         if (!wanted.empty() && ("," + wanted + ",").find("," + m.name + ",") == std::string::npos) continue;
+        std::string dep_why;
+        if (!preload_model_dep_libs(g_model_dir + "/" + m.name, &dep_why)) {
+            error("cannot load model " + m.name + (dep_why.empty() ? "" : " (" + dep_why + ")"));
+            continue;
+        }
         std::string set = "ks-set-" + m.name, decoder = "ks-" + m.name;
         std::string manifest = prepare(m.name);
         if (p_model_new(set.c_str(), manifest.c_str(), "")) { error("cannot load model " + m.name); continue; }

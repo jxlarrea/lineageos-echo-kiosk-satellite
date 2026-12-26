@@ -1,0 +1,58 @@
+PackageInstaller: Free RAM update staging on commit and skip rule-less AppIntegrity re-parse
+
+On raw NAND devices with compressed UBIFS userdata (ro.storage.compressed_userdata=1),
+Kiosk Satellite downloads self-update APKs into /mnt/vendor/ks-updates (tmpfs) before
+streaming them into PackageInstallerSession. Once commit() seals the session (or when
+a session is destroyed), /data/app/vmdl*.tmp/base.apk already holds the complete staged
+copy, so empty /mnt/vendor/ks-updates immediately to return ~100 MB of tmpfs RAM before
+PackageParser2 parses the staged APK.
+
+Also skip AOSP's rule-less AppIntegrityManager re-parse when ro.storage.compressed_userdata=1
+so system_server does not parse the 100 MB ZIP and V3 certificates a second time against an
+empty rule set or hit AppIntegrityManager's 30-second timeout under load. Standard APK
+signing certificate verification in PackageManagerService remains active.
+
+diff --git a/services/core/java/com/android/server/pm/PackageInstallerSession.java b/services/core/java/com/android/server/pm/PackageInstallerSession.java
+index c2ae5e94..fa7903b0 100644
+--- a/services/core/java/com/android/server/pm/PackageInstallerSession.java
++++ b/services/core/java/com/android/server/pm/PackageInstallerSession.java
+@@ -1167,6 +1167,17 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
+         }
+ 
+         dispatchStreamValidateAndCommit();
++        clearRamUpdateStaging();
++    }
++
++    private static void clearRamUpdateStaging() {
++        if (!SystemProperties.getBoolean("ro.storage.compressed_userdata", false)) {
++            return;
++        }
++        final File ramStage = new File("/mnt/vendor/ks-updates");
++        if (ramStage.isDirectory()) {
++            FileUtils.deleteContents(ramStage);
++        }
+     }
+ 
+     private void dispatchStreamValidateAndCommit() {
+@@ -3179,6 +3190,7 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
+             } catch (InstallerException ignored) {
+             }
+         }
++        clearRamUpdateStaging();
+     }
+ 
+     /**
+diff --git a/services/core/java/com/android/server/pm/PackageManagerService.java b/services/core/java/com/android/server/pm/PackageManagerService.java
+index e46398b7..a2415c11 100644
+--- a/services/core/java/com/android/server/pm/PackageManagerService.java
++++ b/services/core/java/com/android/server/pm/PackageManagerService.java
+@@ -14307,6 +14307,9 @@ public class PackageManagerService extends IPackageManager.Stub
+      * Check whether or not integrity verification has been enabled.
+      */
+     private boolean isIntegrityVerificationEnabled() {
++        if (SystemProperties.getBoolean("ro.storage.compressed_userdata", false)) {
++            return false;
++        }
+         // We are not exposing this as a user-configurable setting because we don't want to provide
+         // an easy way to get around the integrity check.
+         return DEFAULT_INTEGRITY_VERIFY_ENABLE;

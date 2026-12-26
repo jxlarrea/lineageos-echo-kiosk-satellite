@@ -86,15 +86,19 @@ dumpsys deviceidle whitelist "+$PKG" >/dev/null
 
 # On NAND devices that mount /mnt/vendor/ks-updates in tmpfs, route Kiosk
 # Satellite's self-update download folder there so update APKs do not compete
-# with PackageInstaller for /data space while using zero RAM at rest.
+# with PackageInstaller for /data space while using zero RAM at rest. Give the
+# system group write access too so PackageInstallerSession can unlink the
+# downloaded APK from tmpfs as soon as the staged session is sealed.
 if [ -d /mnt/vendor/ks-updates ]; then
     rm -rf /mnt/vendor/ks-updates/* 2>/dev/null
+    settings put global app_integrity_verification_timeout 300000 2>/dev/null
     pkg_uid=$(stat -c %u "/data/user/0/$PKG" 2>/dev/null)
     if [ -n "$pkg_uid" ]; then
         mkdir -p "/data/user/0/$PKG/cache"
-        chown "$pkg_uid:$pkg_uid" "/data/user/0/$PKG/cache" /mnt/vendor/ks-updates
+        chown "$pkg_uid:$pkg_uid" "/data/user/0/$PKG/cache"
+        chown "$pkg_uid:system" /mnt/vendor/ks-updates
         chmod 0771 "/data/user/0/$PKG/cache"
-        chmod 0770 /mnt/vendor/ks-updates
+        chmod 2770 /mnt/vendor/ks-updates
         if [ ! -L "/data/user/0/$PKG/cache/updates" ] || [ "$(readlink "/data/user/0/$PKG/cache/updates")" != "/mnt/vendor/ks-updates" ]; then
             rm -rf "/data/user/0/$PKG/cache/updates"
             ln -s /mnt/vendor/ks-updates "/data/user/0/$PKG/cache/updates"

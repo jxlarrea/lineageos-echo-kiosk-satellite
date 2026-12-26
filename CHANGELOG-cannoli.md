@@ -2,7 +2,7 @@
 
 All notable changes to the Echo Dot (5th gen) (`cannoli`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Dot (3rd gen)](CHANGELOG-donut.md), [Echo (2nd gen)](CHANGELOG-radar.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
-## Unreleased
+## 2026.12.2 - 2026-12-26
 
 ### Fixed
 - **Kiosk Satellite self-updates free `/mnt/vendor/ks-updates` RAM before package parsing and no longer hit Android's 30-second integrity timeout.** While updating Kiosk Satellite with `pryond` and Bluetooth proxy active, keeping the downloaded ~100 MB APK in `/mnt/vendor/ks-updates` (`tmpfs`) after copying it into `PackageInstaller` filled `zram` swap, slowed `PackageParser2` past `AppIntegrityManager`'s 30-second timeout (`INSTALL_FAILED_VERIFICATION_FAILURE`) and left the ~100 MB file pinned in RAM afterward. `PackageInstallerSession` now empties `/mnt/vendor/ks-updates` as soon as a session is sealed or destroyed, and `PackageManagerService` skips AOSP's rule-less `AppIntegrityManager` re-parse on compressed UBIFS NAND devices while still verifying APK signing certificates normally.

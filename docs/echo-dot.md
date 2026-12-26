@@ -10,7 +10,7 @@ A LineageOS 18.1 (Android 11) image for the 2nd generation Echo Dot (`biscuit`),
 
 ## What the image does
 
-- **A raw microphone for Kiosk Satellite.** Kiosk Satellite hears microphone 0 as captured, with nothing removed from it. Its own echo canceller then sees the speaker's echo at a fixed delay. See [Volume](#volume) for the levels that work best.
+- **360-degree 7-microphone beamforming compatible with software echo cancellation.** The audio HAL calibrates all seven microphones from `/proc/idme/miccal` and tracks voices around the Dot across eight superdirective MVDR beams spaced every 45 degrees. While the speaker plays audio, beam steering freezes so Kiosk Satellite's echo canceller tracks a fixed speaker-to-microphone path. See [Voice](#voice) and [Volume](#volume) for the levels that work best.
 - **A louder microphone and speaker.** The microphone preamp is 36 dB instead of Fire OS's 20, so voices and intercom calls come through at a normal level. The image drives the speaker 3 dB louder than the Fire OS drivers alone, without distortion at full volume.
 - **Kiosk Satellite on first boot.** Once the Dot is on Wi-Fi, the latest Kiosk Satellite release is downloaded, installed, given every permission it needs and made the device owner, so its updates install without a confirmation. No adb grants needed.
 - **System updates.** BiscuitService finds, downloads and installs new releases of this image. Kiosk Satellite shows them in its remote admin and as a **Firmware** update in Home Assistant.
@@ -166,11 +166,21 @@ adb shell biscuit_service volume set 15
 
 ### Voice
 
-Kiosk Satellite hears microphone 0 as captured. The image can also remove the speaker's sound across all seven microphones before Kiosk Satellite hears it, about 18 to 20 dB less music. The removal fades in while the speaker plays and out after it stops, which moves the echo under Kiosk Satellite's own echo canceller, so it is off. To try it, turn it on and restart the Dot:
+Microphone capture combines all seven microphones at 16 kHz (six spaced around the top rim and microphone 6 in the center) using the factory sensitivity calibration stored in `/proc/idme/miccal.0` through `/proc/idme/miccal.6`.
+
+In automatic mode (`persist.biscuit.beamforming` unset or `1`), capture rests on a phase-aligned 360-degree omnidirectional beam that averages all seven microphones below 1.4 kHz and blends smoothly into the center microphone above 2.8 kHz so voices arrive with a flat frequency response from every side. When a voice starts in the room, the HAL compares eight superdirective MVDR beams spaced every 45 degrees around the Dot against the background noise floor in each direction and crossfades over 10 ms to the beam with the clearest voice signal while rejecting off-axis noise. Whenever the Dot's own speaker plays audio and throughout Kiosk Satellite's echo-canceller tail, beam switching and noise-floor updates freeze. A short wake chime keeps the talker's directional beam locked across the chime and voice command, while sustained music or media playback locks onto the 360-degree omnidirectional beam so Kiosk Satellite's software echo canceller holds a steady echo model and wake words register from any angle.
+
+`persist.biscuit.beamforming` picks the array mode: `1` for automatic 360-degree voice tracking (used when unset), `2` for fixed-angle superdirective MVDR, `3` for fixed-angle delay-and-sum, `4` for a fixed omnidirectional beam and `0` to turn beamforming off and record a single raw microphone from `0` to `6` set by `persist.biscuit.mic`. In fixed-angle modes (`2` and `3`), `persist.biscuit.beam_angle` sets the horizontal look direction in degrees (`0` front opposite the power and line-out ports, `90` left when facing the front of the Dot, `-90` right and `180` back toward the power port):
 
 ```sh
-adb shell setprop persist.biscuit.mic_beam 1
+adb shell setprop persist.biscuit.beamforming 2
+adb shell setprop persist.biscuit.beam_angle 90
+adb shell setprop persist.biscuit.beamforming 0
+adb shell setprop persist.biscuit.mic 6
+adb shell setprop persist.biscuit.beamforming 1
 ```
+
+Changes apply within a second while microphone capture is running and stay across restarts and updates.
 
 If Kiosk Satellite barely hears the wake word, one of the Dot's microphones may be weak. To check each one:
 
@@ -190,11 +200,11 @@ If Kiosk Satellite barely hears the wake word, one of the Dot's microphones may 
    adb shell biscuit_service adb root off
    ```
 
-Channels 0 to 6 are the microphones and should read within a few dB of each other. Channels 7 and 8 are the speaker and read 0 when nothing plays. If microphone 0 reads far below the rest, turn on the speaker removal, which can hand Kiosk Satellite another microphone, pick one and restart the Dot:
+Channels 0 to 6 are the microphones and should read within a few dB of each other. Channels 7 and 8 are the speaker and read 0 when nothing plays. If one microphone reads far below the rest and you prefer a single healthy capsule over the array, turn beamforming off and pick a healthy microphone (such as center microphone `6`), which applies within a second without a restart:
 
 ```sh
-adb shell setprop persist.biscuit.mic_beam 1
-adb shell setprop persist.biscuit.mic_beam_out 6
+adb shell setprop persist.biscuit.beamforming 0
+adb shell setprop persist.biscuit.mic 6
 ```
 
 ### Mute timeout

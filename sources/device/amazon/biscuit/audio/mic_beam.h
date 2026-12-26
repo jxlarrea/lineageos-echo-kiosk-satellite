@@ -11,26 +11,42 @@
 #include <sys/types.h>
 
 /*
- * Reads the Echo Dot's microphone array directly and removes the speaker
- * from it. See mic_beam.c.
+ * Reads the Echo Dot (2nd gen) and Echo (2nd gen) 7-microphone array directly
+ * at 16 kHz and steers across eight 360-degree superdirective MVDR beams while
+ * freezing beam switching during speaker playback for software echo
+ * cancellation. See mic_beam.c.
  */
 
-/* What has been learned about the speaker. Outlives each capture session. */
 struct mic_beam_model;
-
-/* One capture session, holding the microphone PCM open. */
 struct mic_beam;
 
 struct mic_beam_model* mic_beam_model_create(void);
 void mic_beam_model_free(struct mic_beam_model* model);
 
-/* Opens the microphone PCM, with out_mic (0 to 6) as the microphone the
- * output comes from. NULL when it cannot, such as when it is busy. */
-struct mic_beam* mic_beam_open(struct mic_beam_model* model, int out_mic);
+/* Notes active PCM16 playback frames written to the output stream so beam
+ * switching and ambient noise tracking freeze across speaker output and the
+ * software echo canceller's tail. */
+void mic_beam_note_speaker_write(struct mic_beam_model* model, const int16_t* pcm, size_t samples);
 
-/* Fills out with frames of 16 kHz mono. Blocks like a PCM read. Returns
- * frames or a negative errno. */
+/* Opens 1-channel capture on the microphone array PCM (used by offline tools),
+ * using default_mic (0 to 6) when persist.biscuit.mic is unset in raw mode. */
+struct mic_beam* mic_beam_open(struct mic_beam_model* model, int default_mic);
+
+/* Opens 1-channel or 2-channel 16 kHz capture on the microphone array PCM. */
+struct mic_beam* mic_beam_open_stream(struct mic_beam_model* model, unsigned int channels,
+                                      int default_mic);
+
+/* Fills out with frames (1 or 2 channels of 16 kHz PCM16). Returns frames read
+ * or a negative errno. */
 ssize_t mic_beam_read(struct mic_beam* beam, int16_t* out, size_t frames);
+
+/* Reports the monotonic capture timestamp and frame count on AudioFlinger's
+ * stream timeline. */
+int mic_beam_get_capture_position(struct mic_beam* beam, uint64_t stream_frames_read,
+                                  int64_t* frames, int64_t* time_ns);
+
+/* Writes live beamforming state to dumpsys media.audio_flinger. */
+void mic_beam_dump(struct mic_beam* beam, int fd);
 
 void mic_beam_close(struct mic_beam* beam);
 

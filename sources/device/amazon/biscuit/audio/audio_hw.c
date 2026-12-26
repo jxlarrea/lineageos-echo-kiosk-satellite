@@ -13,8 +13,8 @@
  *  - The speaker route and amplifier, which the Fire OS HAL leaves to
  *    Amazon's audio processor. That processor never runs here.
  *  - Optional speaker tuning: a high-pass filter and a peak limiter.
- *  - The voice capture from the microphone array with the speaker removed
- *    (mic_beam.c).
+ *  - 360-degree 7-microphone beamforming compatible with software echo
+ *    cancellation (mic_beam.c).
  */
 
 #define LOG_TAG "audio.biscuit"
@@ -867,6 +867,9 @@ static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, si
             out->level_frames = 0;
         }
     }
+    if (out->pcm16 && bytes >= sizeof(int16_t)) {
+        mic_beam_note_speaker_write(out->adev->beam_model, buffer, bytes / sizeof(int16_t));
+    }
     /* The first write after standby opens the PCM, which starts I2S and
      * powers up the codec. The amplifier only comes on once that write is
      * done: a codec powering up into a live amplifier crackles. */
@@ -1032,23 +1035,25 @@ static void adev_close_output_stream(struct audio_hw_device* dev, struct audio_s
 /* Input streams ---------------------------------------------------------- */
 
 /*
- * Every capture goes to the Fire OS HAL, which hands Android microphone 0
- * unprocessed, so Kiosk Satellite's own echo canceller sees the speaker's
- * echo at a fixed delay. The speaker removal in mic_beam.c fades in while
- * the speaker plays and out after it stops, which moves that echo under the
- * canceller.
+ * Built-in 16 kHz microphone captures read all seven microphones directly
+ * through mic_beam.c. Automatic 360-degree voice tracking steers across eight
+ * horizontal superdirective MVDR beams while the room is quiet and freezes
+ * beam switching during speaker playback (holding the talker's beam across
+ * short wake chimes and locking onto a 360-degree omnidirectional beam during
+ * sustained playback) so Kiosk Satellite's echo canceller tracks a fixed
+ * linear echo path.
  *
- * With persist.biscuit.mic_beam 1, the voice capture Android opens, 16 kHz
- * mono from the built-in microphones, reads the microphone array itself
- * through mic_beam.c instead, which removes the speaker from it. It hands
- * Android microphone 0 unless persist.biscuit.mic_beam_out picks another
- * (0 to 6), for a Dot whose microphone 0 is weak. It goes to the Fire OS HAL
- * when the array cannot be opened.
+ * persist.biscuit.beamforming selects the mode (1 auto, 2 fixed superdirective,
+ * 3 fixed delay-and-sum, 4 fixed omni and 0 single raw microphone picked by
+ * persist.biscuit.mic from 0 to 6). If the array PCM cannot be opened, capture
+ * falls back to the Fire OS HAL.
  */
 struct biscuit_stream_in {
     struct audio_stream_in stream;
     struct fireos_stream_in* fireos;
     struct biscuit_device* adev;
+    pthread_mutex_t lock;
+    unsigned int channels;
     bool beam_capable;
     bool beam_off;
     struct mic_beam* beam;
@@ -1096,15 +1101,26 @@ static int in_set_format(struct audio_stream* stream, audio_format_t format) {
 
 static int in_standby(struct audio_stream* stream) {
     struct biscuit_stream_in* in = IN(stream);
+    int ret;
 
+    pthread_mutex_lock(&in->lock);
     in_close_beam(in);
     in->beam_off = false;
-    return in->fireos->common.standby(&in->fireos->common);
+    ret = in->fireos->common.standby(&in->fireos->common);
+    pthread_mutex_unlock(&in->lock);
+    return ret;
 }
 
 static int in_dump(const struct audio_stream* stream, int fd) {
-    struct audio_stream* c = &IN_C(stream)->fireos->common;
-    return c->dump ? c->dump(c, fd) : 0;
+    struct biscuit_stream_in* in = (struct biscuit_stream_in*)stream;
+    struct audio_stream* c = &in->fireos->common;
+    int ret;
+
+    pthread_mutex_lock(&in->lock);
+    if (in->beam) mic_beam_dump(in->beam, fd);
+    ret = c->dump ? c->dump(c, fd) : 0;
+    pthread_mutex_unlock(&in->lock);
+    return ret;
 }
 
 static audio_devices_t in_get_device(const struct audio_stream* stream) {
@@ -1142,65 +1158,72 @@ static int in_set_gain(struct audio_stream_in* stream, float gain) {
 
 static ssize_t in_read(struct audio_stream_in* stream, void* buffer, size_t bytes) {
     struct biscuit_stream_in* in = IN(stream);
+    ssize_t ret;
 
+    pthread_mutex_lock(&in->lock);
     if (in->beam_capable && !in->beam && !in->beam_off) {
-        if (property_get_bool("persist.biscuit.mic_beam", false)) {
-            if (!in->adev->fireos_capture_ready) {
-                /* The Fire OS HAL applies its mixer defaults, the microphone
-                 * inputs and preamp among them, when it first opens a
-                 * stream. Until then the ADCs deliver silence, so it opens
-                 * the microphones once, for one buffer, before the array is
-                 * read. */
-                in->fireos->read(in->fireos, buffer, bytes);
-                in->fireos->common.standby(&in->fireos->common);
-                in->adev->fireos_capture_ready = true;
-            }
-            in->beam = mic_beam_open(in->adev->beam_model,
-                                     property_get_int32("persist.biscuit.mic_beam_out", 0));
-            if (in->beam) {
-                ALOGI("reading the microphone array: the speaker is removed while it plays");
-            }
+        if (!in->adev->fireos_capture_ready) {
+            /* The Fire OS HAL applies its mixer defaults, the microphone
+             * inputs and preamp among them, when it first opens a
+             * stream. Until then the ADCs deliver silence, so it opens
+             * the microphones once, for one buffer, before the array is
+             * read. */
+            in->fireos->read(in->fireos, buffer, bytes);
+            in->fireos->common.standby(&in->fireos->common);
+            in->adev->fireos_capture_ready = true;
         }
-        /* Off, or the array would not open: the Fire OS HAL until standby. */
+        in->beam = mic_beam_open_stream(in->adev->beam_model, in->channels,
+                                        property_get_int32("persist.biscuit.mic_beam_out", 0));
+        /* If the array would not open, use the Fire OS HAL until standby. */
         if (!in->beam) in->beam_off = true;
     }
     if (in->beam) {
-        ssize_t frames = mic_beam_read(in->beam, buffer, bytes / sizeof(int16_t));
+        size_t req_frames = bytes / (in->channels * sizeof(int16_t));
+        ssize_t frames = mic_beam_read(in->beam, buffer, req_frames);
         if (frames < 0) {
             in_close_beam(in);
             in->beam_off = true;
             memset(buffer, 0, bytes);
+            pthread_mutex_unlock(&in->lock);
             return bytes;
         }
         if (in->adev->mic_muted) memset(buffer, 0, bytes);
-        in->beam_frames += frames;
+        in->beam_frames += (uint64_t)frames;
+        pthread_mutex_unlock(&in->lock);
         return bytes;
     }
-    return in->fireos->read(in->fireos, buffer, bytes);
+    ret = in->fireos->read(in->fireos, buffer, bytes);
+    pthread_mutex_unlock(&in->lock);
+    return ret;
 }
 
 static uint32_t in_get_input_frames_lost(struct audio_stream_in* stream) {
     struct biscuit_stream_in* in = IN(stream);
+    uint32_t lost = 0;
 
-    if (in->beam) return 0;
-    return in->fireos->get_input_frames_lost(in->fireos);
+    pthread_mutex_lock(&in->lock);
+    if (!in->beam) lost = in->fireos->get_input_frames_lost(in->fireos);
+    pthread_mutex_unlock(&in->lock);
+    return lost;
 }
 
 static int in_get_capture_position(const struct audio_stream_in* stream, int64_t* frames,
                                    int64_t* time) {
-    const struct biscuit_stream_in* in = IN_C(stream);
+    struct biscuit_stream_in* in = (struct biscuit_stream_in*)stream;
+    int ret;
 
+    if (!frames || !time) return -EINVAL;
+    pthread_mutex_lock(&in->lock);
     if (in->beam) {
-        struct timespec now;
-
-        if (!frames || !time) return -EINVAL;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        *frames = (int64_t)in->beam_frames;
-        *time = now.tv_sec * 1000000000LL + now.tv_nsec;
-        return 0;
+        ret = mic_beam_get_capture_position(in->beam, in->beam_frames, frames, time);
+        pthread_mutex_unlock(&in->lock);
+        return ret;
     }
-    if (!in->fireos->get_capture_position) return -ENOSYS;
-    return in->fireos->get_capture_position(in->fireos, frames, time);
+    ret = in->fireos->get_capture_position
+              ? in->fireos->get_capture_position(in->fireos, frames, time)
+              : -ENOSYS;
+    pthread_mutex_unlock(&in->lock);
+    return ret;
 }
 
 static int adev_open_input_stream(struct audio_hw_device* dev, audio_io_handle_t handle,
@@ -1212,6 +1235,7 @@ static int adev_open_input_stream(struct audio_hw_device* dev, audio_io_handle_t
     struct fireos_config fconfig;
     struct biscuit_stream_in* in;
     struct audio_stream_in* s;
+    unsigned int channels;
     int ret;
 
     to_fireos_config(config, &fconfig);
@@ -1226,8 +1250,11 @@ static int adev_open_input_stream(struct audio_hw_device* dev, audio_io_handle_t
         adev->fireos->close_input_stream(adev->fireos, f);
         return -ENOMEM;
     }
+    pthread_mutex_init(&in->lock, NULL);
     in->fireos = f;
     in->adev = adev;
+    channels = audio_channel_count_from_in_mask(f->common.get_channels(&f->common));
+    in->channels = channels > 0 ? channels : 1;
 
     s = &in->stream;
     s->common.get_sample_rate = in_get_sample_rate;
@@ -1251,7 +1278,7 @@ static int adev_open_input_stream(struct audio_hw_device* dev, audio_io_handle_t
 
     in->beam_capable =
             adev->beam_model && f->common.get_sample_rate(&f->common) == 16000 &&
-            audio_channel_count_from_in_mask(f->common.get_channels(&f->common)) == 1 &&
+            (channels == 1 || channels == 2) &&
             f->common.get_format(&f->common) == AUDIO_FORMAT_PCM_16_BIT &&
             (devices & AUDIO_DEVICE_IN_BUILTIN_MIC & ~AUDIO_DEVICE_BIT_IN) != 0;
 
@@ -1262,8 +1289,11 @@ static int adev_open_input_stream(struct audio_hw_device* dev, audio_io_handle_t
 static void adev_close_input_stream(struct audio_hw_device* dev, struct audio_stream_in* stream) {
     struct biscuit_stream_in* in = IN(stream);
 
+    pthread_mutex_lock(&in->lock);
     in_close_beam(in);
+    pthread_mutex_unlock(&in->lock);
     fireos_dev(dev)->close_input_stream(fireos_dev(dev), in->fireos);
+    pthread_mutex_destroy(&in->lock);
     free(in);
 }
 

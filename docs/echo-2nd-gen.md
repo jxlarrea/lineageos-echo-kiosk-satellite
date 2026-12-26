@@ -7,7 +7,7 @@ A LineageOS 18.1 (Android 11) image for the 2nd generation Echo (`radar`), tuned
 
 ## What the image does
 
-- **A raw microphone for Kiosk Satellite.** Kiosk Satellite hears microphone 0 as captured, with nothing removed from it. Its own echo canceller then sees the speaker's echo at a fixed delay.
+- **360-degree 7-microphone beamforming compatible with software echo cancellation.** The audio HAL calibrates all seven microphones from `/proc/idme/miccal` and tracks voices around the Echo across eight superdirective MVDR beams spaced every 45 degrees. While the speaker plays audio, beam steering freezes so Kiosk Satellite's echo canceller tracks a fixed speaker-to-microphone path. See [Voice](#voice).
 - **A louder microphone.** The microphone preamp is 36 dB instead of Fire OS's 20, so voices and intercom calls come through at a normal level.
 - **Both speaker drivers, corrected.** The image sends the high frequencies to the tweeter and the rest to the woofer. Filters ahead of that split even out the speaker's response and lift the bass. See [Speaker](#speaker).
 - **Kiosk Satellite on first boot.** Once the Echo is on Wi-Fi, the latest Kiosk Satellite release is downloaded, installed, given every permission it needs and made the device owner, so its updates install without a confirmation. No adb grants needed.
@@ -137,7 +137,23 @@ adb shell biscuit_service volume set 15
 
 ### Voice
 
-Kiosk Satellite hears microphone 0 as captured. If Kiosk Satellite barely hears the wake word, one of the Echo's microphones may be weak. To check each one:
+Microphone capture combines all seven microphones at 16 kHz (six spaced around the top rim and microphone 6 in the center) using the factory sensitivity calibration stored in `/proc/idme/miccal.0` through `/proc/idme/miccal.6`.
+
+In automatic mode (`persist.biscuit.beamforming` unset or `1`), capture rests on a phase-aligned 360-degree omnidirectional beam that averages all seven microphones below 1.4 kHz and blends smoothly into the center microphone above 2.8 kHz so voices arrive with a flat frequency response from every side. When a voice starts in the room, the HAL compares eight superdirective MVDR beams spaced every 45 degrees around the Echo against the background noise floor in each direction and crossfades over 10 ms to the beam with the clearest voice signal while rejecting off-axis noise. Whenever the Echo's own speaker plays audio and throughout Kiosk Satellite's echo-canceller tail, beam switching and noise-floor updates freeze. A short wake chime keeps the talker's directional beam locked across the chime and voice command, while sustained music or media playback locks onto the 360-degree omnidirectional beam so Kiosk Satellite's software echo canceller holds a steady echo model and wake words register from any angle.
+
+`persist.biscuit.beamforming` picks the array mode: `1` for automatic 360-degree voice tracking (used when unset), `2` for fixed-angle superdirective MVDR, `3` for fixed-angle delay-and-sum, `4` for a fixed omnidirectional beam and `0` to turn beamforming off and record a single raw microphone from `0` to `6` set by `persist.biscuit.mic`. In fixed-angle modes (`2` and `3`), `persist.biscuit.beam_angle` sets the horizontal look direction in degrees (`0` front opposite the power and line-out ports, `90` left when facing the front of the Echo, `-90` right and `180` back toward the power port):
+
+```sh
+adb shell setprop persist.biscuit.beamforming 2
+adb shell setprop persist.biscuit.beam_angle 90
+adb shell setprop persist.biscuit.beamforming 0
+adb shell setprop persist.biscuit.mic 6
+adb shell setprop persist.biscuit.beamforming 1
+```
+
+Changes apply within a second while microphone capture is running and stay across restarts and updates.
+
+If Kiosk Satellite barely hears the wake word, one of the Echo's microphones may be weak. To check each one:
 
 1. Turn off **Enable Voice Satellite** in Kiosk Satellite's Voice Satellite settings, since Kiosk Satellite holds the microphones while it listens.
 2. The test needs `adb root` to open the microphones. Allow it and print the level of each one over 4 seconds:

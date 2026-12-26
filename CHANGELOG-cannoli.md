@@ -2,6 +2,11 @@
 
 All notable changes to the Echo Dot (5th gen) (`cannoli`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Dot (3rd gen)](CHANGELOG-donut.md), [Echo (2nd gen)](CHANGELOG-radar.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
+## Unreleased
+
+### Fixed
+- **Units with Winbond `W25N04LWZEIG` SPI-NAND flash boot instead of rebooting during early kernel startup ([#110](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/110)).** Newer Echo Dot (5th gen) boards (`board_id` `0660241410028421`, `productid2` `0xEF,6`) populate a Winbond `W25N04LWZEIG` 512 MB SPI-NAND chip (`JEDEC ID` `ef b2 23`), which Amazon added to `nandx` after the 6.5.7.1 GPL kernel drop. Without that entry in `spi_nand[]`, `nand_detect_device()` fell through to `nand_spi_read_param_page()` before `nfi->sector_size` was configured and panicked at `0.27s` into boot. The kernel now includes Fire OS 6.5.7.5's `W25N04LWZEIG` descriptor and guards unformatted parameter-page reads.
+
 ## 2026.12.2 - 2026-12-26
 
 ### Fixed

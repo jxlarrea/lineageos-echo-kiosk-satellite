@@ -1,0 +1,71 @@
+nandx: Add Winbond W25N04LWZEIG SPI-NAND chip and guard unformatted param reads
+
+Newer Echo Dot (5th gen) boards (such as board_id 0660241410028421,
+productid2 0xEF,6) populate a Winbond W25N04LWZEIG 4Gbit (512 MB, 256 KB
+eraseblock, 4 KB page, 256 B spare) SPI-NAND with JEDEC ID ef b2 23.
+Amazon added W25N04LWZEIG to spi_nand[] between the 6.5.7.1 GPL kernel
+drop and Fire OS 6.5.7.5 (builds 8349 and 8888). Without that entry,
+nand_detect_device() falls through to nand_spi_read_param_page() before
+nand_spi_set_format() has configured nfi->sector_size and nand->dev->page_size,
+causing rw_prepare() to DMA-map past the end of lowmem and panic at boot.
+
+Add the W25N04LWZEIG entry and its 60,000-cycle endurance descriptor from
+Fire OS 6.5.7.5, and return -ENODEV in nand_spi_read_param_page() if
+page_size or sector_size is not initialized yet.
+
+diff --git a/drivers/mtd/nandx/core/nand/device_spi.c b/drivers/mtd/nandx/core/nand/device_spi.c
+index c09e68751..ce72da842 100644
+--- a/drivers/mtd/nandx/core/nand/device_spi.c
++++ b/drivers/mtd/nandx/core/nand/device_spi.c
+@@ -57,6 +57,12 @@ static struct nand_endurance spi_endurance = {
+ 	.max_bitflips = 1
+ };
+ 
++static struct nand_endurance spi_endurance_w25n04lw = {
++	.pe_cycle = 60000,
++	.ecc_req = 1,
++	.max_bitflips = 1
++};
++
+ /* array_busy, write_protect, erase_fail, program_fail */
+ static struct nand_status spi_status[] = {
+ 	{
+@@ -118,6 +124,24 @@ static struct device_spi spi_nand[] = {
+ 		SNAND_FREQ_104M,
+ 		SNAND_DELAY_MODE2
+ 	},
++	{
++		NAND_DEVICE("W25N04LWZEIG",
++			    NAND_PACK_ID(0xef, 0xb2, 0x23, 0, 0, 0, 0, 0),
++			    3, 0, 3, 3,
++			    1, 1, 1, 2048, KB(256), KB(4), 256, 1,
++			    &spi_cmds, &spi_addressing, &spi_status[0],
++			    &spi_endurance_w25n04lw, &spi_array_timing),
++		{
++			NAND_SPI_PROTECT(0xa0, 1, 2, 6),
++			NAND_SPI_CONFIG(0xb0, 4, 6, 0),
++			NAND_SPI_STATUS(0xc0, 4, 5),
++			NAND_SPI_STRENGTH(0xb0, 2, 1),
++			NAND_SPI_CHARACTER(0xff, 0xff, 0xff, 0xff)
++		},
++		&spi_extend_cmds, 0xff, 0xff,
++		SNAND_FREQ_104M,
++		SNAND_DELAY_MODE2
++	},
+ 	{
+ 		NAND_DEVICE("MX35LF1G",
+ 			    NAND_PACK_ID(0xc2, 0x12, 0x21, 0, 0, 0, 0, 0),
+diff --git a/drivers/mtd/nandx/core/nand/nand_spi.c b/drivers/mtd/nandx/core/nand/nand_spi.c
+index fd906191b..314d30b4b 100644
+--- a/drivers/mtd/nandx/core/nand/nand_spi.c
++++ b/drivers/mtd/nandx/core/nand/nand_spi.c
+@@ -218,6 +218,9 @@ static int nand_spi_read_param_page(struct nand_base *nand, u8 *data,
+ 	int sectors, value;
+ 	u8 param = 0;
+ 
++	if (nand->dev->page_size <= 0 || nfi->sector_size <= 0)
++		return -ENODEV;
++
+ 	nand_spi_set_op_mode(nand, SNFI_MAC_MODE);
+ 
+ 	sectors = div_round_up(count, nfi->sector_size);

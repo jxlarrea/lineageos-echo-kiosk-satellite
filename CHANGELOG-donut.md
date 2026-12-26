@@ -2,7 +2,7 @@
 
 All notable changes to the Echo Dot (3rd gen) (`donut`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
-## Unreleased
+## 2026.12.5 - 2026-12-25
 
 ### Added
 - **360-degree 4-microphone beamforming.** `audio.primary.donut` now combines all four top microphones at 16 kHz (`ch0` at 180 degrees rear, `ch1` at -90 degrees right, `ch2` at 0 degrees front and `ch3` at +90 degrees left on a 60 mm-diameter ring) using factory capsule calibration from `/proc/idme/miccal.0` through `/proc/idme/miccal.3`. Automatic mode (`persist.donut.beamforming=1`, default) rests on a phase-aligned 360-degree omnidirectional beam that blends the four-capsule average below 1.4 kHz into the front microphone above 2.8 kHz, probes eight superdirective MVDR beams every 45 degrees at 8 kHz with ARM NEON and crossfades over 10 ms to the clearest voice direction while releasing stationary directional noise back to omnidirectional capture. While the internal speaker is active and across Kiosk Satellite's echo-canceller tail, beam switching and noise-floor updates freeze so short chimes keep the talker's beam and sustained media playback locks onto the 360-degree omnidirectional beam for stationary software echo cancellation. `persist.donut.beamforming` also supports fixed-angle superdirective MVDR (`2`), delay-and-sum (`3`), fixed omnidirectional (`4`) and single-microphone passthrough (`0` via `persist.donut.mic`). [Voice](docs/echo-dot-3rd-gen.md#voice) covers the modes and properties.

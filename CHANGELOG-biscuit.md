@@ -2,7 +2,7 @@
 
 All notable changes to the Echo Dot (2nd gen) (`biscuit`) image are documented here. The [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md) and [Echo Show 8 (1st gen)](CHANGELOG-crown.md) have their own.
 
-## Unreleased
+## 2026.12.6 - 2026-12-25
 
 ### Added
 - **360-degree 7-microphone beamforming compatible with software echo cancellation.** `audio.primary.biscuit` now reads all seven microphones directly at 16 kHz, trims them with the factory `/proc/idme/miccal.0..6` calibration and runs a stateful `7 x 64`-tap superdirective MVDR beamformer. Automatic voice tracking (`persist.biscuit.beamforming=1`, default) rests on a phase-aligned 360-degree omnidirectional beam (averaging all seven capsules below 1.4 kHz and blending into center microphone 6 above 2.8 kHz), probes eight horizontal beams spaced every 45 degrees with ARM NEON at constant CPU timing and crossfades over 10 ms to the clearest voice beam. Steering freezes during active speaker output and the echo-canceller tail so short wake chimes hold the talker's beam and sustained playback locks onto the 360-degree omnidirectional beam for Kiosk Satellite's echo canceller. Fixed superdirective (`2`), delay-and-sum (`3`), omnidirectional (`4`) and single raw microphone (`0` via `persist.biscuit.mic`) modes remain selectable with `persist.biscuit.beam_angle`. See [Voice](docs/echo-dot.md#voice).

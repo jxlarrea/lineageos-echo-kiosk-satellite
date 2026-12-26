@@ -10,5 +10,10 @@ cc_library_shared {
     srcs: ["audio_hw.c"],
     header_libs: ["libhardware_headers"],
     shared_libs: ["libcutils", "libhardware", "liblog", "libtinyalsa"],
-    cflags: ["-Wall", "-Werror"],
+    arch: {
+        arm: {
+            instruction_set: "arm",
+        },
+    },
+    cflags: ["-Wall", "-Werror", "-O3", "-ffast-math"],
 }

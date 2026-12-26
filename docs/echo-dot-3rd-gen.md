@@ -9,7 +9,7 @@ It is [jxlarrea](https://github.com/jxlarrea)'s own port, with its own device tr
 
 ## What the image does
 
-- **A raw microphone for Kiosk Satellite.** Kiosk Satellite hears one of the four microphones as captured, with nothing removed from it. Its own echo canceller then sees the speaker's echo at a fixed delay. See [Voice](#voice) and [Volume](#volume) for the levels that work best.
+- **360-degree 4-microphone beamforming.** Microphone capture combines all four top microphones at 16 kHz using the factory sensitivity calibration from `/proc/idme/miccal.0` through `/proc/idme/miccal.3`, steers across eight horizontal directions for clear voice pickup around the Dot and locks onto a phase-aligned omnidirectional beam during playback so Kiosk Satellite's software echo canceller holds a steady echo model. See [Voice](#voice) and [Volume](#volume).
 - **Its own audio driver layer.** The image drives the speaker, the microphones and the line out jack with an audio HAL written for this Dot. It uses none of Fire OS's audio libraries.
 - **Kiosk Satellite on first boot.** Once the Dot is on Wi-Fi, the latest Kiosk Satellite release is downloaded, installed, given every permission it needs and made the device owner, so its updates install without a confirmation. No adb grants needed.
 - **System updates.** BiscuitService finds, downloads and installs new releases of this image. Kiosk Satellite shows them in its remote admin and as a **Firmware** update in Home Assistant.
@@ -161,11 +161,21 @@ adb shell biscuit_service volume set 12
 
 ### Voice
 
-Kiosk Satellite hears microphone 0 as captured. The Dot has four microphones, numbered 0 to 3. To hand Kiosk Satellite another one, set it and restart the Dot:
+Microphone capture combines all four top microphones at 16 kHz (spaced around a 60 mm-diameter circle at the back, right, front and left of the top panel) using the factory sensitivity calibration stored in `/proc/idme/miccal.0` through `/proc/idme/miccal.3`.
+
+In automatic mode (`persist.donut.beamforming` unset or `1`), capture rests on a phase-aligned 360-degree omnidirectional beam that averages all four microphones below 1.4 kHz and blends smoothly into the front microphone (`ch2`) above 2.8 kHz so voices arrive with a flat frequency response from every side without high-frequency ring comb filtering. When a voice starts in the room, the HAL compares eight superdirective MVDR beams spaced every 45 degrees around the Dot against the background noise floor in each direction and crossfades over 10 ms to the beam with the clearest voice signal while rejecting off-axis noise. Whenever the Dot's own speaker plays audio and throughout Kiosk Satellite's echo-canceller tail, beam switching and noise-floor updates freeze. A short wake chime keeps the talker's directional beam locked across the chime and voice command, while sustained music or media playback locks onto the 360-degree omnidirectional beam so Kiosk Satellite's software echo canceller holds a steady echo model and wake words register from any angle.
+
+`persist.donut.beamforming` picks the array mode: `1` for automatic 360-degree voice tracking (used when unset), `2` for fixed-angle superdirective MVDR, `3` for fixed-angle delay-and-sum, `4` for a fixed omnidirectional beam and `0` to turn beamforming off and record a single raw microphone from `0` to `3` set by `persist.donut.mic`. In fixed-angle modes (`2` and `3`), `persist.donut.beam_angle` sets the horizontal look direction in degrees (`0` front opposite the power and line-out ports, `90` left when facing the front of the Dot, `-90` right and `180` back toward the power port):
 
 ```sh
+adb shell setprop persist.donut.beamforming 2
+adb shell setprop persist.donut.beam_angle 90
+adb shell setprop persist.donut.beamforming 0
 adb shell setprop persist.donut.mic 2
+adb shell setprop persist.donut.beamforming 1
 ```
+
+Changes apply within a second while microphone capture is running and stay across restarts and updates.
 
 ### Privacy button
 

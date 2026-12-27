@@ -1,0 +1,27 @@
+nandx: Fix block-protection register address on SPI-NAND runtime resume
+
+In Amazon's 6.5.7.1 GPL kernel source, nand_chip_spi_resume() writes the
+block-unlock mask (GENMASK(6, 2) = 0x7C) to dev->feature.config.addr (0xB0)
+instead of dev->feature.protect.addr (0xA0) when 11018000.nfi resumes from
+its 50 ms runtime PM autosuspend. On Winbond W25N04LWZEIG bit 3 of 0xB0 is
+the BUF mode bit, so clearing 0x7C switches the chip out of Page Buffer Read
+Mode into Continuous Read Mode where 0x6B Quad Read strips the 256-byte spare
+area holding MediaTek NFI's BCH-24 ECC parity and causes every page read in
+ubi_init to fail with -EBADMSG (-74).
+
+Write the block-unlock mask to dev->feature.protect.addr (0xA0), matching
+Fire OS 6.5.7.5 (build 8349).
+
+diff --git a/drivers/mtd/nandx/core/nand/nand_spi.c b/drivers/mtd/nandx/core/nand/nand_spi.c
+index 314d30b4b..bbe30a4ec 100644
+--- a/drivers/mtd/nandx/core/nand/nand_spi.c
++++ b/drivers/mtd/nandx/core/nand/nand_spi.c
+@@ -709,7 +709,7 @@ int nand_chip_spi_resume(struct nand_chip *chip)
+ 
+ 	mask = GENMASK(dev->feature.protect.bp_end_bit,
+ 		       dev->feature.protect.bp_start_bit);
+-	nand_spi_set_config(nand, dev->feature.config.addr, mask, false);
++	nand_spi_set_config(nand, dev->feature.protect.addr, mask, false);
+ 	mask =  BIT(dev->feature.config.ecc_en_bit);
+ 	nand_spi_set_config(nand, dev->feature.config.addr, mask,
+ 			    spi->ondie_ecc);

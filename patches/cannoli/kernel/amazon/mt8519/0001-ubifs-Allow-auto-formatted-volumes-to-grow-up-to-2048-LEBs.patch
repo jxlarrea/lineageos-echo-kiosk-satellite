@@ -4,12 +4,64 @@ When UBIFS auto-formats an empty UBI volume on first mount, it sets max_leb_cnt
 to the volume's current LEB count, preventing UBIFS from auto-expanding on mount
 if UBI_IOCRSVOL later grows the volume. Size max_leb_cnt for up to 2048 LEBs
 (covering the entire 512 MB SLC NAND) so userdata can expand across future
-layout adjustments without wiping /data.
+layout adjustments without wiping /data, and build all c->lpt_hght nnode levels
+down to row 0 in ubifs_create_dflt_lpt() so small auto-formatted volumes such
+as the 20-LEB cache volume mount cleanly.
 
+diff --git a/fs/ubifs/lpt.c b/fs/ubifs/lpt.c
+index e21abf250..aaaeaac65 100644
+--- a/fs/ubifs/lpt.c
++++ b/fs/ubifs/lpt.c
+@@ -723,11 +723,11 @@ int ubifs_create_dflt_lpt(struct ubifs_info *c, int *main_lebs, int lpt_first,
+ 		pnode->num += 1;
+ 	}
+ 
+-	row = 0;
+-	for (i = UBIFS_LPT_FANOUT; cnt > i; i <<= UBIFS_LPT_FANOUT_SHIFT)
+-		row += 1;
++	row = c->lpt_hght - 1;
+ 	/* Add all nnodes, one level at a time */
+ 	while (1) {
++		int nlnum = 0, noffs = 0;
++
+ 		/* Number of internal nodes (nnodes) at next level */
+ 		cnt = DIV_ROUND_UP(cnt, UBIFS_LPT_FANOUT);
+ 		for (i = 0; i < cnt; i++) {
+@@ -742,8 +742,12 @@ int ubifs_create_dflt_lpt(struct ubifs_info *c, int *main_lebs, int lpt_first,
+ 				p = buf;
+ 				len = 0;
+ 			}
+-			/* Only 1 nnode at this level, so it is the root */
+-			if (cnt == 1) {
++			if (i == 0) {
++				nlnum = lnum;
++				noffs = len;
++			}
++			/* Root nnode is at row 0 */
++			if (row == 0) {
+ 				c->lpt_lnum = lnum;
+ 				c->lpt_offs = len;
+ 			}
+@@ -768,10 +772,12 @@ int ubifs_create_dflt_lpt(struct ubifs_info *c, int *main_lebs, int lpt_first,
+ 			p += c->nnode_sz;
+ 			len += c->nnode_sz;
+ 		}
+-		/* Only 1 nnode at this level, so it is the root */
+-		if (cnt == 1)
++		/* Root nnode is at row 0 */
++		if (row == 0)
+ 			break;
+ 		/* Update the information about the level below */
++		blnum = nlnum;
++		boffs = noffs;
+ 		bcnt = cnt;
+ 		bsz = c->nnode_sz;
+ 		row -= 1;
 diff --git a/fs/ubifs/sb.c b/fs/ubifs/sb.c
+index 6681c18e5..118c3f168 100644
 --- a/fs/ubifs/sb.c
 +++ b/fs/ubifs/sb.c
-@@ -147,7 +147,7 @@
+@@ -147,7 +147,7 @@ static int create_default_filesystem(struct ubifs_info *c)
  
  	lpt_first = UBIFS_LOG_LNUM + log_lebs;
  	c->lsave_cnt = DEFAULT_LSAVE_CNT;

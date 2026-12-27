@@ -2,7 +2,7 @@
 
 All notable changes to the Echo Dot (5th gen) (`cannoli`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Dot (3rd gen)](CHANGELOG-donut.md), [Echo (2nd gen)](CHANGELOG-radar.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
-## Unreleased
+## 2026.12.4 - 2026-12-27
 
 ### Fixed
 - **Units with Winbond `W25N04LWZEIG` SPI-NAND flash attach `ubi0` and boot completely after runtime PM autosuspend ([#110](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/110)).** In Amazon's 6.5.7.1 GPL kernel source, `nand_chip_spi_resume()` wrote the block-unlock mask (`0x7C`) to `dev->feature.config.addr` (`0xB0`) instead of `dev->feature.protect.addr` (`0xA0`) whenever `11018000.nfi` woke from its 50 ms runtime PM autosuspend. On Winbond `W25N04LWZEIG` bit 3 of `0xB0` is the `BUF` mode bit, so clearing `0x7C` switched the chip from Page Buffer Read Mode into Continuous Read Mode where `0x6B` Quad Read omits the 256-byte spare area holding MediaTek NFI's BCH-24 ECC parity, causing every page read in `ubi_init` to fail with `-EBADMSG` (`-74`). `nand_chip_spi_resume()` now writes the unlock mask to `dev->feature.protect.addr` (`0xA0`), matching Fire OS 6.5.7.5 (`8349`).

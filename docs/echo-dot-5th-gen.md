@@ -98,6 +98,19 @@ When an update starts, `cannoli-ota-apply` stops Android userspace and zram swap
 
 BiscuitService checks for a new release a minute after every boot. Kiosk Satellite asks it to check again twice a day. [Updates from your own server](offline-updates.md) covers a Dot on a network without Internet access. [Device commands](#device-commands) covers the same from adb.
 
+> [!IMPORTANT]
+> If you installed `2026.12.1`, `2026.12.2` or `2026.12.3` from Fire OS and an update fails with `cannot create /cache/biscuit-ota`, `/cache` failed to format on first boot. Mount a temporary RAM folder on `/cache` over adb, then start the update again from Kiosk Satellite, Home Assistant or `adb shell biscuit_service update install`:
+>
+> ```sh
+> adb shell biscuit_service adb root on
+> adb root
+> adb shell "mount -t tmpfs -o size=16m,mode=0770,uid=1000,gid=2001 tmpfs /cache"
+> adb unroot
+> adb shell biscuit_service adb root off
+> ```
+>
+> Installing `2026.12.5` or newer clears and reformats the `cache` volume automatically, so future updates work without adb.
+
 ## Settings
 
 ### Volume

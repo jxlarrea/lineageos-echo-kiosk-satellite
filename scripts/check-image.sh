@@ -315,6 +315,9 @@ case "$DEVICE" in
     unzip -p "$TARGET_FILES" SYSTEM/vendor/etc/init/hw/init.mt8519.rc |
       grep -A1 '^service vendor_flash_recovery /system/bin/true' | grep -q override ||
       fail "init does not turn off vendor_flash_recovery"
+    unzip -p "$TARGET_FILES" SYSTEM/vendor/etc/init/hw/init.mt8519.rc |
+      grep -q '/system/bin/cannoli-ubi ensure-cache' ||
+      fail "init does not run cannoli-ubi ensure-cache after mount_all"
     grep -q '^VENDOR/' <<<"$FILES" && fail "has a vendor image, but the Dot has no vendor partition"
     grep -q '^vendor' <<<"$OTA_FILES" && fail "the OTA zip has a vendor image"
     grep -qx 'system.img' <<<"$OTA_FILES" || fail "the OTA zip has no raw SquashFS system.img"

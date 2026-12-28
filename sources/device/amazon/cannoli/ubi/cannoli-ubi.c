@@ -384,6 +384,54 @@ static int do_truncate(const char* name) {
     return 0;
 }
 
+static bool is_mountpoint(const char* path) {
+    struct stat st_path, st_root;
+    if (stat(path, &st_path) < 0 || stat("/", &st_root) < 0) return false;
+    return st_path.st_dev != st_root.st_dev;
+}
+
+static int do_ensure_cache(void) {
+    if (is_mountpoint("/cache")) return 0;
+
+    bool opened_kmsg = false;
+    if (g_kmsg_fd < 0) {
+        g_kmsg_fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+        opened_kmsg = (g_kmsg_fd >= 0);
+    }
+
+    int rc = 0;
+    if (mount("ubi0:cache", "/cache", "ubifs", MS_NOATIME | MS_NOSUID | MS_NODEV, "") < 0) {
+        int first_err = errno;
+        log_msg("ubi0:cache mount failed (%s), clearing cache volume for UBIFS auto-format",
+                strerror(first_err));
+        if (do_truncate("cache") == 0 &&
+            mount("ubi0:cache", "/cache", "ubifs", MS_NOATIME | MS_NOSUID | MS_NODEV, "") == 0) {
+            log_msg("Formatted and mounted ubi0:cache on /cache");
+        } else {
+            int ubifs_err = errno;
+            if (mount("tmpfs", "/cache", "tmpfs", MS_NOATIME | MS_NOSUID | MS_NODEV,
+                      "size=16777216,mode=0770,uid=1000,gid=2001") == 0) {
+                log_msg("ubi0:cache unavailable (%s), mounted tmpfs fallback on /cache",
+                        strerror(ubifs_err));
+            } else {
+                rc = fail_msg("cannot mount ubi0:cache (%s) or tmpfs fallback (%s)",
+                              strerror(ubifs_err), strerror(errno));
+            }
+        }
+    }
+
+    if (rc == 0) {
+        (void)chown("/cache", 1000, 2001); /* system:cache */
+        (void)chmod("/cache", 0770);
+    }
+
+    if (opened_kmsg) {
+        close(g_kmsg_fd);
+        g_kmsg_fd = -1;
+    }
+    return rc;
+}
+
 static int do_slot(void) {
     struct ubi_vol_info misc;
     if (find_ubi_volume("misc", &misc) < 0) return fail_msg("misc volume missing");
@@ -1538,7 +1586,8 @@ static int do_apply_ota_pid1(const char* zip_path) {
     }
 
     const char* use_zip = pivoted ? local_zip : zip_path;
-    (void)mount("ubi0:cache", "/cache", "ubifs", MS_NOATIME | MS_NOSUID | MS_NODEV, "");
+    bool cache_mounted =
+            (mount("ubi0:cache", "/cache", "ubifs", MS_NOATIME | MS_NOSUID | MS_NODEV, "") == 0);
     mkdir("/cache/biscuit-ota", 0770);
     bool force_wipe = (access("/cache/biscuit-ota/wipe_data", F_OK) == 0);
     if (force_wipe) unlink("/cache/biscuit-ota/wipe_data");
@@ -1546,10 +1595,12 @@ static int do_apply_ota_pid1(const char* zip_path) {
     log_msg("=== cannoli RAM OTA started (pid=%d, pivoted=%d, wipe=%d) ===", (int)getpid(),
             pivoted ? 1 : 0, force_wipe ? 1 : 0);
 
+    bool flash_ok = false;
     if (!pivoted) {
         fail_msg("pivot_root into tmpfs failed: %s", strerror(pivot_err));
         write_result_file("/cache/biscuit-ota/result", "failed a pivot_root failed\n");
     } else if (do_flash_zip(use_zip, force_wipe) == 0) {
+        flash_ok = true;
         log_msg("OTA update succeeded");
         write_result_file("/cache/biscuit-ota/result", "ok a\n");
     } else {
@@ -1563,12 +1614,19 @@ static int do_apply_ota_pid1(const char* zip_path) {
         fclose(g_log);
         g_log = NULL;
     }
+    if (cache_mounted) {
+        sync();
+        umount2("/cache", 0);
+    } else if (flash_ok) {
+        /* Clear a malformed cache volume (such as the 1-level LPT written on
+         * first boot of 2026.12.1 to 2026.12.3) after unmounting everything
+         * else so the incoming kernel formats ubi0:cache cleanly on boot. */
+        (void)do_truncate("cache");
+    }
     if (g_kmsg_fd >= 0) {
         close(g_kmsg_fd);
         g_kmsg_fd = -1;
     }
-    sync();
-    umount2("/cache", 0);
     sync();
 
     if (getpid() == 1) {
@@ -1588,6 +1646,7 @@ static void usage(void) {
             "  cannoli-ubi rmvol system_b\n"
             "  cannoli-ubi rsvol <system_a|userdata> <bytes>\n"
             "  cannoli-ubi truncate <userdata|cache>\n"
+            "  cannoli-ubi ensure-cache\n"
             "  cannoli-ubi layout [<min_system_bytes>] [--wipe-data]\n"
             "  cannoli-ubi update <vol_name> <file|-> [<bytes>]\n"
             "  cannoli-ubi flash-zip <update.zip> [--wipe-data]\n"
@@ -1629,6 +1688,9 @@ int main(int argc, char** argv) {
     }
     if (strcmp(cmd, "truncate") == 0 && argc == 3) {
         return do_truncate(argv[2]) == 0 ? 0 : 1;
+    }
+    if (strcmp(cmd, "ensure-cache") == 0 && argc == 2) {
+        return do_ensure_cache() == 0 ? 0 : 1;
     }
     if (strcmp(cmd, "layout") == 0) {
         int64_t min_bytes = DEFAULT_MIN_SYSTEM_BYTES;

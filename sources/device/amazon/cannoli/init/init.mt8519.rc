@@ -32,6 +32,7 @@ on init
 
 on fs
     mount_all /vendor/etc/fstab.mt8519 --early
+    exec - root root -- /system/bin/cannoli-ubi ensure-cache
 
 on late-fs
     mount_all /vendor/etc/fstab.mt8519 --late

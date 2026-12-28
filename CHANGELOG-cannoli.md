@@ -2,6 +2,11 @@
 
 All notable changes to the Echo Dot (5th gen) (`cannoli`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Dot (3rd gen)](CHANGELOG-donut.md), [Echo (2nd gen)](CHANGELOG-radar.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
+## Unreleased
+
+### Fixed
+- **Malformed or unmounted `ubi0:cache` volumes automatically clear and reformat during system updates and on boot ([#116](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/discussions/116)).** Units installed from Fire OS on `2026.12.1`, `2026.12.2` or `2026.12.3` wrote an incomplete 1-level UBIFS LPT onto the 20-LEB `cache` volume on first boot before `2026.12.4`'s `ubifs_create_dflt_lpt()` fix, leaving `ubi0:cache` non-empty and unmounted across reboots so system updates failed with `cannot create /cache/biscuit-ota`. `cannoli-ubi apply-ota` now clears `ubi0:cache` before rebooting whenever `ubi0:cache` fails to mount during an update and `init.mt8519.rc` runs `cannoli-ubi ensure-cache` right after `mount_all` to clear and reformat `ubi0:cache` (with a 16 MiB `tmpfs` fallback) if `/cache` is still unmounted on boot.
+
 ## 2026.12.4 - 2026-12-27
 
 ### Fixed

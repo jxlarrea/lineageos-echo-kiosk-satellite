@@ -106,16 +106,18 @@ The image installs from TWRP 3.7.0_9-0 in slot B, the recovery that `gamer-fireb
 
 ### Starting TWRP
 
-On the Echo Dot (5th gen), slot A holds LineageOS and slot B holds TWRP (`boot_b` and `uboot_b`). `adb reboot recovery` does not start slot B. Instead, switch the active slot in `ubi0:misc` to slot B from Android and reboot, with no need to unplug power:
+On the Echo Dot (5th gen), slot A holds the system (`system_a` and `boot_a`) and slot B holds TWRP (`boot_b` and `uboot_b`). `adb reboot recovery` does not start slot B.
+
+Right after the unlock or whenever the Dot does not boot, unplug its power, hold the **+** button and plug the power back in. The bootloader `gamer-firebreak` installed in `uboot_a` starts TWRP in slot B and fills the light ring in orange once `adb` is ready. Within about half a minute, `adb devices -l` lists the Dot as `recovery`.
+
+If the Dot is already running LineageOS, you can also switch the active slot in `ubi0:misc` to slot B without unplugging power:
 
 ```sh
-adb shell su 0 cannoli-ubi set-slot b
+adb shell biscuit_service adb root on
+adb root
+adb shell cannoli-ubi set-slot b
 adb reboot
 ```
-
-Within about half a minute, `adb devices -l` lists the Dot as `recovery`.
-
-If slot A does not boot, use `gamer-firebreak` over USB to tell the preloader to start slot B (`select-b.img`).
 
 ### Checking the version
 

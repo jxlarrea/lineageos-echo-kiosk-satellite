@@ -88,7 +88,7 @@ The unlock lives in the bootloader, the preloader and the partitions that hold T
 <details>
 <summary><h2 id="echo-dot-5th-gen">Echo Dot (5th gen)</h2></summary>
 
-Use [Gamer92000](https://github.com/Gamer92000)'s [firebreak fork](https://github.com/Gamer92000/firebreak) (`gamer-firebreak`) to unlock the Echo Dot (5th gen). It unlocks the MT8519 bootloader and installs headless TWRP 3.7.0_9-0 into slot B (`boot_b` and `uboot_b`), which is what the image needs.
+Use [Gamer92000](https://github.com/Gamer92000)'s [gamer-firebreak](https://github.com/Gamer92000/gamer-firebreak) fork to unlock the Echo Dot (5th gen). It unlocks the MT8519 bootloader and installs headless TWRP 3.7.0_9-0 into slot B (`boot_b` and `uboot_b`), which is what the image needs.
 
 > [!CAUTION]
 > The unlock and the image are only for the Echo Dot (5th gen) without a clock display, model C2N6L4, codename `cannoli`. Check the model number on the bottom of the Dot before you open it.
@@ -99,13 +99,16 @@ Use [Gamer92000](https://github.com/Gamer92000)'s [firebreak fork](https://githu
 > [!IMPORTANT]
 > Do not set up the Dot in the Alexa app before you unlock it. If it gets on Wi-Fi, Fire OS can update to a build the unlock does not support.
 
-Run `gamer-firebreak` with `uv`:
+Follow `gamer-firebreak`'s [Echo Dot (5th gen) guide](https://github.com/Gamer92000/gamer-firebreak/blob/main/docs/cannoli.md) to wire the three USB test pads and set up the host USB permissions (`contrib/73-cannoli.rules` on Linux or the Windows USB drivers in its [README](https://github.com/Gamer92000/gamer-firebreak#windows)). `gamer-firebreak` is not on PyPI, so run it from a git checkout with [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uvx gamer-firebreak@latest unlock
+git clone https://github.com/Gamer92000/gamer-firebreak
+cd gamer-firebreak
+uv sync
+uv run firebreak unlock --device cannoli
 ```
 
-Follow each prompt it prints. The unlock installs TWRP 3.7.0_9-0 in slot B and keeps backups of the factory partitions on your computer. The image only writes slot A (`system_a` and `boot_a`) and never writes slot B (`boot_b` or `uboot_b`) or the preloader. Do not overwrite slot B with other tools either.
+Follow each prompt it prints. The unlock installs TWRP 3.7.0_9-0 in slot B, writes the rooted bootloader to slot A and keeps backups of the factory partitions on your computer. Once it finishes, unplug the Dot's power, hold the **+** button and plug the power back in to start TWRP in slot B. The image only writes `system_a` and `boot_a` and never writes `uboot_a`, slot B (`boot_b` or `uboot_b`) or the preloader. Do not overwrite slot B with other tools either.
 
 </details>
 

@@ -2,6 +2,11 @@
 
 All notable changes to the Echo Dot (5th gen) (`cannoli`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Dot (3rd gen)](CHANGELOG-donut.md), [Echo (2nd gen)](CHANGELOG-radar.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
+## Unreleased
+
+### Changed
+- **The unlocking and TWRP guides use `gamer-firebreak` from a git checkout** ([#118](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/118)). `gamer-firebreak` is not published on PyPI, its command entry point is `firebreak` and unlocking the Echo Dot (5th gen) requires `--device cannoli`. [Unlocking](docs/unlocking.md#echo-dot-5th-gen) now clones `Gamer92000/gamer-firebreak` and runs `uv run firebreak unlock --device cannoli` while [Getting into TWRP](docs/twrp.md#echo-dot-5th-gen) documents starting TWRP in slot B by holding **+** while plugging power back in as well as switching slots from LineageOS with `adb root`.
+
 ## 2026.12.5 - 2026-12-28
 
 ### Fixed

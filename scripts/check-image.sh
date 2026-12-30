@@ -322,6 +322,9 @@ case "$DEVICE" in
     unzip -p "$TARGET_FILES" SYSTEM/vendor/etc/init/hw/init.mt8519.rc |
       grep -q '/system/bin/cannoli-ubi ensure-cache' ||
       fail "init does not run cannoli-ubi ensure-cache after mount_all"
+    unzip -p "$TARGET_FILES" SYSTEM/vendor/etc/fstab.mt8519 |
+      grep -q 'zramsize=75%' ||
+      fail "fstab.mt8519 does not configure 75% zram swap"
     grep -q '^VENDOR/' <<<"$FILES" && fail "has a vendor image, but the Dot has no vendor partition"
     grep -q '^vendor' <<<"$OTA_FILES" && fail "the OTA zip has a vendor image"
     grep -qx 'system.img' <<<"$OTA_FILES" || fail "the OTA zip has no raw SquashFS system.img"

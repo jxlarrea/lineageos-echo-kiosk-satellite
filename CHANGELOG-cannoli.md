@@ -2,6 +2,11 @@
 
 All notable changes to the Echo Dot (5th gen) (`cannoli`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Dot (3rd gen)](CHANGELOG-donut.md), [Echo (2nd gen)](CHANGELOG-radar.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
+## Unreleased
+
+### Fixed
+- **In-app Kiosk Satellite updates no longer get killed by `lmkd`, fail with `ENOENT` on retry or hit Android's 10-second foreground-service timeout on relaunch.** Raising `/dev/block/zram0` from `50%` (`233 MiB`) to `75%` (`350 MiB`) keeps `zram0` from running out of swap slots while `PackageInstallerSession` copies ~100 MB updates onto UBIFS `/data`. `PackageInstallerSession` now only removes `/mnt/vendor/ks-updates` files older than `createdMillis` when tearing down an abandoned session so cleaning up an interrupted attempt never deletes a newer download. `ActivityManagerConstants` also raises `fgs_start_foreground_timeout` from 10 seconds to 60 seconds on `ro.storage.compressed_userdata=1` so post-update cold starts without precompiled `oat/arm` code complete `startForeground()` reliably.
+
 ## 2026.12.6 - 2026-12-29
 
 ### Fixed

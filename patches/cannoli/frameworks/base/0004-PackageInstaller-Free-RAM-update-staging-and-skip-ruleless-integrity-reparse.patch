@@ -1,44 +1,69 @@
 PackageInstaller: Free RAM update staging on commit and skip rule-less AppIntegrity re-parse
 
 On raw NAND devices with compressed UBIFS userdata (ro.storage.compressed_userdata=1),
-Kiosk Satellite downloads self-update APKs into /mnt/vendor/ks-updates (tmpfs) before
-streaming them into PackageInstallerSession. Once commit() seals the session (or when
-a session is destroyed), /data/app/vmdl*.tmp/base.apk already holds the complete staged
-copy, so empty /mnt/vendor/ks-updates immediately to return ~100 MB of tmpfs RAM before
-PackageParser2 parses the staged APK.
+earlier Kiosk Satellite releases download self-update APKs into /mnt/vendor/ks-updates
+(tmpfs) before streaming them into PackageInstallerSession. Once commit() seals the
+session, /data/app/vmdl*.tmp already holds the complete staged copy, so empty
+/mnt/vendor/ks-updates immediately to return ~100 MB of tmpfs RAM before PackageParser2
+parses the staged APK. When an uncommitted session is destroyed, only delete files in
+/mnt/vendor/ks-updates whose modification time is no newer than that session's
+createdMillis so abandoning a stale session from an earlier failed attempt never deletes
+a fresh APK downloaded for the next attempt.
 
 Also skip AOSP's rule-less AppIntegrityManager re-parse when ro.storage.compressed_userdata=1
 so system_server does not parse the 100 MB ZIP and V3 certificates a second time against an
-empty rule set or hit AppIntegrityManager's 30-second timeout under load. Standard APK
-signing certificate verification in PackageManagerService remains active.
+empty rule set or hit AppIntegrityManager's 30-second timeout under load, and raise
+ActivityManagerConstants' foreground-service startup timeout to 60 seconds so post-update
+cold starts without ahead-of-time oat/arm compilation always reach startForeground().
+Standard APK signing certificate verification in PackageManagerService remains active.
 
+diff --git a/services/core/java/com/android/server/am/ActivityManagerConstants.java b/services/core/java/com/android/server/am/ActivityManagerConstants.java
+index 1181f178..e92d4a61 100644
+--- a/services/core/java/com/android/server/am/ActivityManagerConstants.java
++++ b/services/core/java/com/android/server/am/ActivityManagerConstants.java
+@@ -127,7 +127,9 @@ final class ActivityManagerConstants extends ContentObserver {
+     private static final boolean DEFAULT_PROCESS_START_ASYNC = true;
+     private static final long DEFAULT_MEMORY_INFO_THROTTLE_TIME = 5*60*1000;
+     private static final long DEFAULT_TOP_TO_FGS_GRACE_DURATION = 15 * 1000;
+-    private static final int DEFAULT_FGS_START_FOREGROUND_TIMEOUT_MS = 10 * 1000;
++    private static final int DEFAULT_FGS_START_FOREGROUND_TIMEOUT_MS =
++            SystemProperties.getBoolean("ro.storage.compressed_userdata", false)
++                    ? 60 * 1000 : 10 * 1000;
+     private static final int DEFAULT_PENDINGINTENT_WARNING_THRESHOLD = 2000;
+ 
+     // Flag stored in the DeviceConfig API.
 diff --git a/services/core/java/com/android/server/pm/PackageInstallerSession.java b/services/core/java/com/android/server/pm/PackageInstallerSession.java
-index c2ae5e94..fa7903b0 100644
+index c2ae5e94..37b1d452 100644
 --- a/services/core/java/com/android/server/pm/PackageInstallerSession.java
 +++ b/services/core/java/com/android/server/pm/PackageInstallerSession.java
-@@ -1167,6 +1167,17 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
+@@ -1167,6 +1167,22 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
          }
  
          dispatchStreamValidateAndCommit();
-+        clearRamUpdateStaging();
++        clearRamUpdateStaging(Long.MAX_VALUE);
 +    }
 +
-+    private static void clearRamUpdateStaging() {
++    private static void clearRamUpdateStaging(long maxModifiedMillis) {
 +        if (!SystemProperties.getBoolean("ro.storage.compressed_userdata", false)) {
 +            return;
 +        }
-+        final File ramStage = new File("/mnt/vendor/ks-updates");
-+        if (ramStage.isDirectory()) {
-+            FileUtils.deleteContents(ramStage);
++        final File[] files = new File("/mnt/vendor/ks-updates").listFiles();
++        if (files == null) {
++            return;
++        }
++        for (File file : files) {
++            if (file.lastModified() <= maxModifiedMillis) {
++                FileUtils.deleteContentsAndDir(file);
++            }
 +        }
      }
  
      private void dispatchStreamValidateAndCommit() {
-@@ -3179,6 +3190,7 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
+@@ -3179,6 +3195,7 @@ public class PackageInstallerSession extends IPackageInstallerSession.Stub {
              } catch (InstallerException ignored) {
              }
          }
-+        clearRamUpdateStaging();
++        clearRamUpdateStaging(createdMillis);
      }
  
      /**

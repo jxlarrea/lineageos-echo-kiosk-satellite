@@ -37,9 +37,11 @@ DEFAULT_MEMORY_GB=$(( HOST_MEMORY_GB / 2 ))
 (( DEFAULT_MEMORY_GB < 4 )) && DEFAULT_MEMORY_GB=4
 BUILD_CPUS="${BUILD_CPUS:-$(( $(nproc) > 1 ? $(nproc) / 2 : 1 ))}"
 BUILD_MEMORY="${BUILD_MEMORY:-${DEFAULT_MEMORY_GB}g}"
+BUILD_GOGC="${GOGC:-100}"
 if [[ "$BUILD_MEMORY" =~ ^([0-9]+)g$ ]] && (( BASH_REMATCH[1] < 16 )); then
   echo "WARNING: the build gets $BUILD_MEMORY of memory (${FREE_MEMORY_GB} GB free). A full build may run out." >&2
   echo "         Free some memory or set BUILD_MEMORY and lower BUILD_JOBS." >&2
+  BUILD_GOGC="${GOGC:-25}"
 fi
 # About 5 GB a job: frameworks/base's metalava steps each take several GB, and
 # 10 jobs in 21 GB ran out of memory there.
@@ -124,6 +126,7 @@ docker run -d \
     # of eng.<user>.<date>.
     export BUILD_NUMBER='$BISCUIT_RELEASE'
     export NINJA_HIGHMEM_NUM_JOBS='$BUILD_HIGHMEM_JOBS'
+    export GOGC='$BUILD_GOGC'
     export USE_CCACHE=1
     export CCACHE_EXEC=/usr/bin/ccache
     export CCACHE_DIR='$CCACHE_DIR'

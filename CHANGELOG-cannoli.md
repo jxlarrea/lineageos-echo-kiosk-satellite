@@ -4,6 +4,9 @@ All notable changes to the Echo Dot (5th gen) (`cannoli`) image are documented h
 
 ## Unreleased
 
+### Fixed
+- **Bluetooth LE iBeacon broadcasting and offloaded BLE scan filtering.** The Bluetooth stack was built with Android 11's `BLE_VND_INCLUDED` flag off, so `HCI_BLE_VENDOR_CAP` (`0xFD53`) was never queried and `isMultipleAdvertisementSupported()` always returned `false`. `BLE_VND_INCLUDED` and Bluetooth 5 advertising set count reporting are now enabled, exposing the controller's multi-advertising slots for iBeacon broadcasting in Kiosk Satellite as well as offloaded BLE scan filters and RPA offloading for the Bluetooth proxy.
+
 ### Changed
 - **The unlocking and TWRP guides use `gamer-firebreak` from a git checkout** ([#118](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/118)). `gamer-firebreak` is not published on PyPI, its command entry point is `firebreak` and unlocking the Echo Dot (5th gen) requires `--device cannoli`. [Unlocking](docs/unlocking.md#echo-dot-5th-gen) now clones `Gamer92000/gamer-firebreak` and runs `uv run firebreak unlock --device cannoli` while [Getting into TWRP](docs/twrp.md#echo-dot-5th-gen) documents starting TWRP in slot B by holding **+** while plugging power back in as well as switching slots from LineageOS with `adb root`.
 

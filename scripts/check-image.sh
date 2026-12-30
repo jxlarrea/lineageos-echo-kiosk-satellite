@@ -68,6 +68,10 @@ default_prop() {
 must_have "bin/pryond$" "etc/init/pryond\.rc$"
 # Every Echo: the wake lock that keeps it from going to sleep.
 must_have "etc/init/echo-stay-awake\.rc$"
+# Every Echo: BLE vendor capabilities compiled into libbluetooth.so for
+# multi-advertising (iBeacon) and offloaded BLE scan filtering.
+(( $(unzip -p "$TARGET_FILES" SYSTEM/lib/libbluetooth.so | grep -ac 'btm_ble_vendor_capability_vsc_cmpl_cback') > 0 )) ||
+  fail "libbluetooth.so was built without BLE_VND_INCLUDED"
 # The overlay is on the vendor partition, or on the product partition of the
 # Echo Show 8 (2nd gen), whose vendor image the build cannot add to. Never both:
 # they are the same package.

@@ -1,0 +1,158 @@
+bt: Read BLE vendor capabilities and BT 5 advertising sets
+
+Android 11 leaves BLE_VND_INCLUDED off by default in bt_target.h, so the
+stack never sends HCI_BLE_VENDOR_CAP (0xFD53) and leaves max_adv_instance
+at 0 on every Echo. Turn BLE_VND_INCLUDED on by default as Android 12 and
+stock Fire OS do.
+
+Guard btm_ble_vendor_capability_vsc_cmpl_cback() against controllers that
+reject 0xFD53 or return a shorter capability payload so advertising and
+BT_PROPERTY_LOCAL_LE_FEATURES still initialize instead of skipping
+btm_ble_adv_init() or aborting on CHECK(). Also populate max_adv_instance
+from get_ble_number_of_supported_advertising_sets() when Bluetooth 5
+extended advertising is available, matching Android 12.
+
+diff --git a/btif/src/btif_core.cc b/btif/src/btif_core.cc
+index aa77979..6e37667 100644
+--- a/btif/src/btif_core.cc
++++ b/btif/src/btif_core.cc
+@@ -704,7 +704,7 @@ static void execute_storage_request(uint16_t event, char* p_param) {
+       prop.len = sizeof(buf);
+       if (prop.type == BT_PROPERTY_LOCAL_LE_FEATURES) {
+         tBTM_BLE_VSC_CB cmn_vsc_cb;
+-        bt_local_le_features_t local_le_features;
++        bt_local_le_features_t local_le_features = {};
+ 
+         /* LE features are not stored in storage. Should be retrived from stack
+          */
+@@ -731,6 +731,26 @@ static void execute_storage_request(uint16_t event, char* p_param) {
+             cmn_vsc_cb.extended_scan_support > 0;
+         local_le_features.debug_logging_supported =
+             cmn_vsc_cb.debug_logging_supported > 0;
++
++        const controller_t* controller = controller_get_interface();
++        if (controller->get_is_ready() && controller->supports_ble()) {
++          if (controller->supports_ble_extended_advertising() &&
++              controller->get_ble_number_of_supported_advertising_sets() >
++                  local_le_features.max_adv_instance) {
++            local_le_features.max_adv_instance =
++                controller->get_ble_number_of_supported_advertising_sets();
++          }
++          local_le_features.le_2m_phy_supported =
++              controller->supports_ble_2m_phy();
++          local_le_features.le_coded_phy_supported =
++              controller->supports_ble_coded_phy();
++          local_le_features.le_extended_advertising_supported =
++              controller->supports_ble_extended_advertising();
++          local_le_features.le_periodic_advertising_supported =
++              controller->supports_ble_periodic_advertising();
++          local_le_features.le_maximum_advertising_data_length =
++              controller->get_ble_maxium_advertising_data_length();
++        }
+         memcpy(prop.val, &local_le_features, prop.len);
+       } else {
+         status = btif_storage_get_adapter_property(&prop);
+diff --git a/btif/src/btif_dm.cc b/btif/src/btif_dm.cc
+index 3bf32f0..1561408 100644
+--- a/btif/src/btif_dm.cc
++++ b/btif/src/btif_dm.cc
+@@ -1916,6 +1916,12 @@ static void btif_dm_upstreams_evt(uint16_t event, char* p_param) {
+           cmn_vsc_cb.debug_logging_supported > 0;
+ 
+       const controller_t* controller = controller_get_interface();
++      if (controller->supports_ble_extended_advertising() &&
++          controller->get_ble_number_of_supported_advertising_sets() >
++              local_le_features.max_adv_instance) {
++        local_le_features.max_adv_instance =
++            controller->get_ble_number_of_supported_advertising_sets();
++      }
+ 
+       local_le_features.le_2m_phy_supported = controller->supports_ble_2m_phy();
+       local_le_features.le_coded_phy_supported =
+diff --git a/internal_include/bt_target.h b/internal_include/bt_target.h
+index 63b00b0..6b5fa37 100644
+--- a/internal_include/bt_target.h
++++ b/internal_include/bt_target.h
+@@ -639,7 +639,7 @@
+  * feature discovery, multi-adv etc.
+  */
+ #ifndef BLE_VND_INCLUDED
+-#define BLE_VND_INCLUDED FALSE
++#define BLE_VND_INCLUDED TRUE
+ #endif
+ 
+ /* The maximum number of simultaneous applications that can register with LE
+diff --git a/stack/btm/btm_ble_gap.cc b/stack/btm/btm_ble_gap.cc
+index dbb92d2..33d59a0 100644
+--- a/stack/btm/btm_ble_gap.cc
++++ b/stack/btm/btm_ble_gap.cc
+@@ -508,32 +508,35 @@ static void btm_ble_vendor_capability_vsc_cmpl_cback(
+   p = p_vcs_cplt_params->p_param_buf;
+   STREAM_TO_UINT8(status, p);
+ 
+-  if (status != HCI_SUCCESS) {
+-    BTM_TRACE_DEBUG("%s: Status = 0x%02x (0 is success)", __func__, status);
+-    return;
+-  }
+-  CHECK(p_vcs_cplt_params->param_len >= BTM_VSC_CHIP_CAPABILITY_RSP_LEN);
+-  STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.adv_inst_max, p);
+-  STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.rpa_offloading, p);
+-  STREAM_TO_UINT16(btm_cb.cmn_ble_vsc_cb.tot_scan_results_strg, p);
+-  STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.max_irk_list_sz, p);
+-  STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.filter_support, p);
+-  STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.max_filter, p);
+-  STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.energy_support, p);
+-
+-  if (p_vcs_cplt_params->param_len >
+-      BTM_VSC_CHIP_CAPABILITY_RSP_LEN_L_RELEASE) {
+-    STREAM_TO_UINT16(btm_cb.cmn_ble_vsc_cb.version_supported, p);
+-  } else {
+-    btm_cb.cmn_ble_vsc_cb.version_supported = BTM_VSC_CHIP_CAPABILITY_L_VERSION;
+-  }
++  if (status == HCI_SUCCESS &&
++      p_vcs_cplt_params->param_len >= BTM_VSC_CHIP_CAPABILITY_RSP_LEN) {
++    STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.adv_inst_max, p);
++    STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.rpa_offloading, p);
++    STREAM_TO_UINT16(btm_cb.cmn_ble_vsc_cb.tot_scan_results_strg, p);
++    STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.max_irk_list_sz, p);
++    STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.filter_support, p);
++    STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.max_filter, p);
++    STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.energy_support, p);
++
++    if (p_vcs_cplt_params->param_len >=
++        BTM_VSC_CHIP_CAPABILITY_RSP_LEN_L_RELEASE + 2) {
++      STREAM_TO_UINT16(btm_cb.cmn_ble_vsc_cb.version_supported, p);
++    } else {
++      btm_cb.cmn_ble_vsc_cb.version_supported =
++          BTM_VSC_CHIP_CAPABILITY_L_VERSION;
++    }
+ 
+-  if (btm_cb.cmn_ble_vsc_cb.version_supported >=
+-      BTM_VSC_CHIP_CAPABILITY_M_VERSION) {
+-    CHECK(p_vcs_cplt_params->param_len >= BTM_VSC_CHIP_CAPABILITY_RSP_LEN_M_RELEASE);
+-    STREAM_TO_UINT16(btm_cb.cmn_ble_vsc_cb.total_trackable_advertisers, p);
+-    STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.extended_scan_support, p);
+-    STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.debug_logging_supported, p);
++    if (btm_cb.cmn_ble_vsc_cb.version_supported >=
++            BTM_VSC_CHIP_CAPABILITY_M_VERSION &&
++        p_vcs_cplt_params->param_len >=
++            BTM_VSC_CHIP_CAPABILITY_RSP_LEN_M_RELEASE) {
++      STREAM_TO_UINT16(btm_cb.cmn_ble_vsc_cb.total_trackable_advertisers, p);
++      STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.extended_scan_support, p);
++      STREAM_TO_UINT8(btm_cb.cmn_ble_vsc_cb.debug_logging_supported, p);
++    }
++  } else {
++    BTM_TRACE_WARNING("%s: status=0x%02x param_len=%u", __func__, status,
++                      p_vcs_cplt_params->param_len);
+   }
+   btm_cb.cmn_ble_vsc_cb.values_read = true;
+ 
+@@ -558,7 +561,7 @@ static void btm_ble_vendor_capability_vsc_cmpl_cback(
+   if (btm_cb.cmn_ble_vsc_cb.tot_scan_results_strg > 0) btm_ble_batchscan_init();
+ 
+   if (p_ctrl_le_feature_rd_cmpl_cback != NULL)
+-    p_ctrl_le_feature_rd_cmpl_cback(status);
++    p_ctrl_le_feature_rd_cmpl_cback(BTM_SUCCESS);
+ }
+ #endif /* (BLE_VND_INCLUDED == TRUE) */
+ 

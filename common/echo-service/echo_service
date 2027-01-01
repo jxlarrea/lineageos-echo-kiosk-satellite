@@ -18,8 +18,10 @@ usage: echo_service <command>
 
 Wi-Fi:
   wifi [status]                  the network, signal and IP address
-  wifi connect <ssid> [password] join a network, open if no password, WPA3 if
-                                 it only offers WPA3
+  wifi connect [--hidden] <ssid> [password]
+                                 join a network, open if no password, WPA3 if
+                                 it only offers WPA3. --hidden is for a network
+                                 that does not broadcast its name
   wifi on|off
 
 Bluetooth:

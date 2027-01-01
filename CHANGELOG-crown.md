@@ -2,6 +2,11 @@
 
 All notable changes to the Echo Show 8 (1st gen) (`crown`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md) and [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md) have their own.
 
+## Unreleased
+
+### Added
+- **Hidden Wi-Fi networks** ([#121](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/121)). `echo_service wifi connect --hidden '<ssid>' '<password>'` joins a network that does not broadcast its name. Before, the command saved the network but Android never found it.
+
 ## 2026.12.9 - 2026-12-29
 
 ### Fixed

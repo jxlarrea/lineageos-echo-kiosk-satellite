@@ -99,6 +99,7 @@ public final class BiscuitService extends Service {
     public static final String COUNTDOWN_CLEAR = "com.amazon.biscuit.service.COUNTDOWN_CLEAR";
     private static final String EXTRA_SSID = "ssid";
     private static final String EXTRA_PSK = "psk";
+    private static final String EXTRA_HIDDEN = "hidden";
     private static final String EXTRA_VOLUME = "volume";
     private static final String EXTRA_NAME = "name";
     private static final String EXTRA_COUNTDOWN_REMAINING_MS = "com.amazon.biscuit.service.EXTRA_COUNTDOWN_REMAINING_MS";
@@ -380,7 +381,8 @@ public final class BiscuitService extends Service {
         } else if (intent != null && WIFI_OFF.equals(intent.getAction())) {
             setWifiEnabled(false);
         } else if (intent != null && WIFI_CONNECT.equals(intent.getAction())) {
-            connectWifi(intent.getStringExtra(EXTRA_SSID), intent.getStringExtra(EXTRA_PSK));
+            connectWifi(intent.getStringExtra(EXTRA_SSID), intent.getStringExtra(EXTRA_PSK),
+                    intent.getBooleanExtra(EXTRA_HIDDEN, false));
         } else if (intent != null && VOLUME_UP.equals(intent.getAction())) {
             if (!forwardVolumeButton(intent, "up")) adjustVolume(AudioManager.ADJUST_RAISE);
         } else if (intent != null && VOLUME_DOWN.equals(intent.getAction())) {
@@ -810,16 +812,16 @@ public final class BiscuitService extends Service {
         if (enabled) wifi.reconnect();
     }
 
-    private int findNetwork(WifiManager wifi, String ssid) {
+    private WifiConfiguration findNetwork(WifiManager wifi, String ssid) {
         List<WifiConfiguration> configs = wifi.getConfiguredNetworks();
-        if (configs == null) return -1;
+        if (configs == null) return null;
         for (WifiConfiguration config : configs) {
-            if (config != null && ssid.equals(config.SSID)) return config.networkId;
+            if (config != null && ssid.equals(config.SSID)) return config;
         }
-        return -1;
+        return null;
     }
 
-    private void connectWifi(String ssid, String psk) {
+    private void connectWifi(String ssid, String psk, boolean hidden) {
         if (ssid == null || ssid.length() == 0) return;
         WifiManager wifi = (WifiManager) getSystemService(WIFI_SERVICE);
         if (wifi == null) return;
@@ -832,9 +834,14 @@ public final class BiscuitService extends Service {
             config.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_PSK);
         }
         wifi.setWifiEnabled(true);
-        int id = findNetwork(wifi, config.SSID);
-        if (id >= 0) {
-            config.networkId = id;
+        WifiConfiguration saved = findNetwork(wifi, config.SSID);
+        // Android only finds a hidden network by asking for its name, which it
+        // does for saved networks with this flag. An update overwrites the
+        // flag, so a network saved as hidden stays hidden.
+        config.hiddenSSID = hidden || (saved != null && saved.hiddenSSID);
+        int id;
+        if (saved != null) {
+            config.networkId = saved.networkId;
             id = wifi.updateNetwork(config);
         } else {
             id = wifi.addNetwork(config);

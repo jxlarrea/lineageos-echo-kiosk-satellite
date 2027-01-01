@@ -130,6 +130,12 @@ Move the Dot from the computer to its own power adapter once Wi-Fi works. adb al
 
    If the password itself has a single quote, end the quoted part, add `\'` and start it again: `'it'\''s a password'`. If the connection still fails, `adb logcat -d -s BiscuitService wpa_supplicant` shows why.
 
+   If your network does not broadcast its name, add `--hidden` before the name:
+
+   ```sh
+   adb shell "biscuit_service wifi connect --hidden '<ssid>' '<password>'"
+   ```
+
    If your router offers separate 2.4 GHz and 5 GHz networks, join the 5 GHz one. On 2.4 GHz, Bluetooth takes airtime from Wi-Fi and can slow voice audio a lot. See [Bluetooth](#bluetooth).
 
 2. **Wait for Kiosk Satellite.** Once the Dot is on Wi-Fi, Kiosk Satellite is downloaded and installed automatically. Follow the progress with:
@@ -391,6 +397,7 @@ adb shell setprop persist.biscuit.ks_install 0
 ```sh
 adb shell biscuit_service wifi on
 adb shell "biscuit_service wifi connect '<ssid>' '<password>'"
+adb shell "biscuit_service wifi connect --hidden '<ssid>' '<password>'"
 adb shell biscuit_service wifi off
 adb shell biscuit_service bt pair
 adb shell biscuit_service bt connect '<name>'

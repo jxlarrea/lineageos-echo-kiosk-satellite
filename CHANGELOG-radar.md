@@ -4,6 +4,9 @@ All notable changes to the Echo (2nd gen) (`radar`) image are documented here. T
 
 ## Unreleased
 
+### Added
+- **Hidden Wi-Fi networks** ([#121](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/121)). `biscuit_service wifi connect --hidden '<ssid>' '<password>'` joins a network that does not broadcast its name. Before, the command saved the network but Android never found it.
+
 ### Fixed
 - **The light level no longer drops to 0 lx every 5 minutes** ([#124](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/124)). The Echo shares the Echo Dot (2nd gen)'s kernel, which supports two light sensors. The driver of one of them, the TSL2584, recalibrates it every 311 seconds and reported 0 lx for the 0.7 seconds the next reading takes. Home Assistant showed the 0 for about 2 seconds, which restarted any automation that waits for the light to stay above a level. The driver now keeps the last reading until the next one is ready.
 

@@ -92,6 +92,12 @@ This guide is for the Echo Show 5 from 2021. The [Echo Show 5 (1st gen)](echo-sh
 
    Keep the double quotes around the whole command. Without them, `adb shell` splits a Wi-Fi name or password with spaces into separate words before it reaches the Show. If the name or password has a `!`, a `$`, a single quote, a backslash or other characters your computer's shell treats specially, run the command from a shell on the Show instead, as the [Echo Dot guide](echo-dot.md#after-installing) shows for the Dot. Inside the double quotes, bash and zsh read a `!` as a history command and a `$` as a variable, so a name like `FRITZ!Box 7590` fails with `event not found` before it reaches the Show.
 
+   If your network does not broadcast its name, add `--hidden` before the name:
+
+   ```sh
+   adb shell "echo_service wifi connect --hidden '<ssid>' '<password>'"
+   ```
+
    If your router offers separate 2.4 GHz and 5 GHz networks, join the 5 GHz one. On 2.4 GHz, Bluetooth takes airtime from Wi-Fi and can slow voice audio a lot. See [Bluetooth](#bluetooth).
 
 3. **Wait for Kiosk Satellite.** Once the Show is on Wi-Fi, Kiosk Satellite is downloaded and installed automatically. Follow the progress with:
@@ -359,6 +365,7 @@ adb shell setprop persist.echo.ks_install 0
 ```sh
 adb shell echo_service status
 adb shell "echo_service wifi connect '<ssid>' '<password>'"
+adb shell "echo_service wifi connect --hidden '<ssid>' '<password>'"
 adb shell echo_service wifi on|off
 adb shell echo_service bt pair
 adb shell echo_service bt connect '<name>'

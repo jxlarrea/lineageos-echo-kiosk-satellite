@@ -41,7 +41,9 @@ Bluetooth:
 
 WiFi:
   wifi on                    enable WiFi and reconnect saved network
-  wifi connect <ssid> [psk]  save/connect WPA-PSK or open network
+  wifi connect [--hidden] <ssid> [psk]
+                             save/connect WPA-PSK or open network. --hidden is
+                             for a network that does not broadcast its name
   wifi off                   disable WiFi
   wifi country [<code>|default]
                              the country whose WiFi rules apply, such as DE.
@@ -169,11 +171,16 @@ case "$1" in
                 start "$PKG.WIFI_ON"
                 ;;
             connect)
+                hidden=false
+                if [ "$3" = --hidden ]; then
+                    hidden=true
+                    shift
+                fi
                 [ -n "$3" ] || { echo "missing ssid" >&2; usage >&2; exit 2; }
                 if [ -n "${4:-}" ]; then
-                    exec am startservice -a "$PKG.WIFI_CONNECT" --es ssid "$3" --es psk "$4" "$COMP"
+                    start "$PKG.WIFI_CONNECT" --es ssid "$3" --es psk "$4" --ez hidden "$hidden"
                 fi
-                exec am startservice -a "$PKG.WIFI_CONNECT" --es ssid "$3" "$COMP"
+                start "$PKG.WIFI_CONNECT" --es ssid "$3" --ez hidden "$hidden"
                 ;;
             off|disable|stop)
                 start "$PKG.WIFI_OFF"

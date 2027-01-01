@@ -269,24 +269,55 @@ public final class Commands extends BroadcastReceiver {
                 wifi.setWifiEnabled(false);
                 return "Wi-Fi off";
             case "connect":
-                if (args.length < 2 || args[1].isEmpty()) throw new UsageException("usage: wifi connect <ssid> [password]");
-                boolean wpa3 = connectWifi(wifi, args[1], arg(args, 2));
-                return "Connecting to " + args[1] + (wpa3 ? " with WPA3" : "")
+                boolean hidden = "--hidden".equals(arg(args, 1));
+                int first = hidden ? 2 : 1;
+                String ssid = arg(args, first);
+                if (ssid.isEmpty()) throw new UsageException("usage: wifi connect [--hidden] <ssid> [password]");
+                boolean wpa3 = connectWifi(wifi, ssid, arg(args, first + 1), hidden);
+                return "Connecting to " + ssid + (wpa3 ? " with WPA3" : "")
                         + ". Run echo_service wifi to check.";
             default:
-                throw new UsageException("usage: wifi [status|on|off|connect <ssid> [password]]");
+                throw new UsageException("usage: wifi [status|on|off|connect [--hidden] <ssid> [password]]");
         }
     }
 
     // Returns whether the network was saved as WPA3.
-    private static boolean connectWifi(WifiManager wifi, String ssid, String password) {
+    private static boolean connectWifi(WifiManager wifi, String ssid, String password, boolean hidden) {
         wifi.setWifiEnabled(true);
-        WifiConfiguration config = new WifiConfiguration();
         // Android 11 only takes the outer quotes off before the name and
         // password reach wpa_supplicant, so nothing inside is escaped.
-        config.SSID = "\"" + ssid + "\"";
+        String quotedSsid = "\"" + ssid + "\"";
+        boolean savedWpa3 = false;
         List<WifiConfiguration> saved = wifi.getConfiguredNetworks();
-        boolean wpa3 = !password.isEmpty() && usesWpa3(wifi, ssid, config.SSID, saved);
+        for (int i = 0; saved != null && i < saved.size(); i++) {
+            WifiConfiguration network = saved.get(i);
+            if (!quotedSsid.equals(network.SSID)) continue;
+            savedWpa3 |= isWpa3(network);
+            // Saving again overwrites the flag, so a hidden network stays hidden.
+            hidden |= network.hiddenSSID;
+        }
+        boolean wpa3 = false;
+        if (!password.isEmpty()) {
+            // A scan only finds a hidden network that is already saved as
+            // hidden, since Android has to ask for it by name.
+            if (hidden) saveWifi(wifi, quotedSsid, password, savedWpa3, true);
+            // A network out of range keeps the kind it was saved as, and one
+            // never saved goes as WPA2.
+            Boolean scanned = scanForWpa3Only(wifi, ssid);
+            wpa3 = scanned != null ? scanned : savedWpa3;
+        }
+        int id = saveWifi(wifi, quotedSsid, password, wpa3, hidden);
+        wifi.enableNetwork(id, true);
+        wifi.reconnect();
+        return wpa3;
+    }
+
+    // Returns the id Android gave the network.
+    private static int saveWifi(WifiManager wifi, String quotedSsid, String password, boolean wpa3,
+            boolean hidden) {
+        WifiConfiguration config = new WifiConfiguration();
+        config.SSID = quotedSsid;
+        config.hiddenSSID = hidden;
         if (password.isEmpty()) {
             config.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE);
         } else if (wpa3) {
@@ -302,6 +333,7 @@ public final class Commands extends BroadcastReceiver {
         // kind would turn it into this one, and keeping it leaves a copy that
         // can never connect, so only the kind being joined stays.
         int id = -1;
+        List<WifiConfiguration> saved = wifi.getConfiguredNetworks();
         for (int i = 0; saved != null && i < saved.size(); i++) {
             WifiConfiguration network = saved.get(i);
             if (!config.SSID.equals(network.SSID)) continue;
@@ -318,25 +350,11 @@ public final class Commands extends BroadcastReceiver {
             id = wifi.addNetwork(config);
         }
         if (id < 0) throw new IllegalStateException("Android did not take the network");
-        wifi.enableNetwork(id, true);
-        wifi.reconnect();
-        return wpa3;
+        return id;
     }
 
     private static boolean isWpa3(WifiConfiguration network) {
         return network.allowedKeyManagement.get(WifiConfiguration.KeyMgmt.SAE);
-    }
-
-    // A network out of range keeps the kind it was saved as, and one never
-    // saved goes as WPA2.
-    private static boolean usesWpa3(WifiManager wifi, String ssid, String quotedSsid,
-            List<WifiConfiguration> saved) {
-        Boolean scanned = scanForWpa3Only(wifi, ssid);
-        if (scanned != null) return scanned;
-        for (int i = 0; saved != null && i < saved.size(); i++) {
-            if (quotedSsid.equals(saved.get(i).SSID) && isWpa3(saved.get(i))) return true;
-        }
-        return false;
     }
 
     // Whether the access points of this network only offer WPA3, or null if a

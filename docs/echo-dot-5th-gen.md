@@ -78,6 +78,12 @@ It is [jxlarrea](https://github.com/jxlarrea)'s own port, with its own device tr
 
    If the password itself has a single quote, end the quoted part, add `\'` and start it again: `'it'\''s a password'`. If the connection still fails, `adb logcat -d -s BiscuitService wpa_supplicant` shows why.
 
+   If your network does not broadcast its name, add `--hidden` before the name:
+
+   ```sh
+   adb shell "biscuit_service wifi connect --hidden '<ssid>' '<password>'"
+   ```
+
 2. **Wait for Kiosk Satellite.** Once the Dot is on Wi-Fi, Kiosk Satellite is downloaded into RAM and installed automatically. Follow the progress with:
 
    ```sh
@@ -312,6 +318,7 @@ adb shell setprop persist.biscuit.ks_install 0
 ```sh
 adb shell biscuit_service wifi on
 adb shell "biscuit_service wifi connect '<ssid>' '<password>'"
+adb shell "biscuit_service wifi connect --hidden '<ssid>' '<password>'"
 adb shell biscuit_service wifi off
 adb shell biscuit_service bt on|off
 adb shell biscuit_service volume up

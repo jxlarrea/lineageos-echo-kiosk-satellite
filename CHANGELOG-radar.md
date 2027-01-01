@@ -2,6 +2,11 @@
 
 All notable changes to the Echo (2nd gen) (`radar`) image are documented here. The [Echo Dot (2nd gen)](CHANGELOG-biscuit.md), [Echo Dot (3rd gen)](CHANGELOG-donut.md), [Echo Show 5 (1st gen)](CHANGELOG-checkers.md), [Echo Show 5 (2nd gen)](CHANGELOG-cronos.md), [Echo Show 8 (1st gen)](CHANGELOG-crown.md) and [Echo Show 8 (2nd gen)](CHANGELOG-athena.md) have their own.
 
+## Unreleased
+
+### Fixed
+- **The light level no longer drops to 0 lx every 5 minutes** ([#124](https://github.com/jxlarrea/lineageos-echo-kiosk-satellite/issues/124)). The Echo shares the Echo Dot (2nd gen)'s kernel, which supports two light sensors. The driver of one of them, the TSL2584, recalibrates it every 311 seconds and reported 0 lx for the 0.7 seconds the next reading takes. Home Assistant showed the 0 for about 2 seconds, which restarted any automation that waits for the light to stay above a level. The driver now keeps the last reading until the next one is ready.
+
 ## 2026.12.3 - 2026-12-29
 
 ### Fixed

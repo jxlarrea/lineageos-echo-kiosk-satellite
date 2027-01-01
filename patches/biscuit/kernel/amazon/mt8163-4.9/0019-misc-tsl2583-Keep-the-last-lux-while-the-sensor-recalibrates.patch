@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: jxlarrea <jx@jxl.me>
+Date: Fri, 1 Jan 2027 17:00:00 -0500
+Subject: [PATCH] misc: tsl2583: Keep the last lux while the sensor
+ recalibrates
+
+The driver runs an autozero every 300 seconds, which the timer wheel
+rounds up to 311. The autozero restarts the ADC, and the next reading
+takes a full integration of 688 ms. Reads in that time reported 0 lux in
+a lit room.
+
+taos_get_lux() meant to return the last value there, but it returned it
+as its own result while taos_lux_show() prints the calculated_lux
+argument, which stayed 0. The value it returned was also in another unit.
+A read while the autozero held the lock had the same bug.
+
+Keep the last reported lux in the unit of illuminance0_input and report
+it while the lock is busy, while the data is not valid and until a full
+integration has passed since the ADC was enabled. A reading of 0 after
+that is a dark room and still goes through.
+---
+ drivers/misc/tsl2583.c | 40 +++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 35 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/misc/tsl2583.c b/drivers/misc/tsl2583.c
+index 1b424c4..3a775f2 100644
+--- a/drivers/misc/tsl2583.c
++++ b/drivers/misc/tsl2583.c
+@@ -151,6 +151,8 @@ struct tsl258x_chip {
+ 	struct taos_settings taos_settings;
+ 	int als_time_scale;
+ 	int als_saturation;
++	int last_lux; /* last lux reported, in the unit of illuminance0_input */
++	unsigned long hold_until; /* jiffies, no full integration before this */
+ 	int taos_chip_status;
+ 	u8 taos_config[8];
+ 	int id;
+@@ -358,6 +360,19 @@ fail:
+ 	return -1;
+ }
+ #endif
++/*
++ * The ADC just started over, after an autozero or a power on. Until it
++ * completes an integration the channels hold no light reading, only zeros or
++ * what the autozero left. The chip's cycle is 2.7 ms and may run slow, so
++ * allow an eighth more.
++ */
++static void taos_hold_lux(struct tsl258x_chip *chip)
++{
++	unsigned int ms = (256 - chip->taos_config[TSL258X_ALS_TIME]) * 27 / 10;
++
++	chip->hold_until = jiffies + msecs_to_jiffies(ms + ms / 8);
++}
++
+ /*
+  * Reads and calculates current lux value.
+  * The raw ch0 and ch1 values of the ambient light sensed in the last
+@@ -384,8 +399,9 @@ static int taos_get_lux(struct iio_dev *indio_dev, int *calculated_lux)
+ #endif
+ 
+ 	if (mutex_trylock(&chip->als_mutex) == 0) {
+-		dev_info(&chip->client->dev, "taos_get_lux device is busy\n");
+-		return chip->als_cur_info.lux; /* busy, so return LAST VALUE */
++		dev_dbg(&chip->client->dev, "taos_get_lux device is busy\n");
++		*calculated_lux = chip->last_lux; /* busy, so return LAST VALUE */
++		return 0;
+ 	}
+ 
+ 	if (chip->taos_chip_status != TSL258X_CHIP_WORKING) {
+@@ -395,6 +411,12 @@ static int taos_get_lux(struct iio_dev *indio_dev, int *calculated_lux)
+ 		goto out_unlock;
+ 	}
+ 
++	if (time_before(jiffies, chip->hold_until)) {
++		*calculated_lux = chip->last_lux; /* return LAST VALUE */
++		ret = 0;
++		goto out_unlock;
++	}
++
+ 	ret = taos_i2c_read(chip->client, (TSL258X_CMD_REG), &buf[0], 1);
+ 	if (ret < 0) {
+ 		dev_err(&chip->client->dev, "taos_get_lux failed to read CMD_REG\n");
+@@ -403,7 +425,8 @@ static int taos_get_lux(struct iio_dev *indio_dev, int *calculated_lux)
+ 	/* is data new & valid */
+ 	if (!(buf[0] & TSL258X_STA_ADC_INTR)) {
+ 		dev_dbg(&chip->client->dev, "taos_get_lux data not valid\n");
+-		ret = chip->als_cur_info.lux; /* return LAST VALUE */
++		*calculated_lux = chip->last_lux; /* return LAST VALUE */
++		ret = 0;
+ 		goto out_unlock;
+ 	}
+ 
+@@ -441,12 +464,16 @@ static int taos_get_lux(struct iio_dev *indio_dev, int *calculated_lux)
+ 		goto return_max;
+ 
+ 	if (ch0 == 0) {
+-		/* have no data, so return LAST VALUE */
+-		ret = chip->als_cur_info.lux = 0;
++		/* dark */
++		chip->als_cur_info.lux = 0;
++		chip->last_lux = 0;
++		*calculated_lux = 0;
++		ret = 0;
+ 		goto out_unlock;
+ 	}
+ 
+ 	if (ch0 + ch1 <= NOISE_THRESHOLD) {
++		chip->last_lux = 0;
+ 		*calculated_lux = 0;
+ 		ret = 0;
+ 		goto out_unlock;
+@@ -488,6 +515,7 @@ return_max:
+ 
+ 	/* Update the structure with the latest VALID lux. */
+ 	chip->als_cur_info.lux = lux / MILILUX_COFF;
++	chip->last_lux = lux;
+ 	*calculated_lux = lux;
+ 	ret = 0;
+ out_unlock:
+@@ -634,6 +662,7 @@ static int taos_chip_on(struct iio_dev *indio_dev)
+ 		dev_err(&chip->client->dev, "taos_chip_on failed on 2nd CTRL reg.\n");
+ 		return -1;
+ 	}
++	taos_hold_lux(chip);
+ 	chip->taos_chip_status = TSL258X_CHIP_WORKING;
+ 
+ #ifdef CONFIG_ALS_TSL2584_AUTOZERO
+@@ -1209,6 +1238,7 @@ static void perform_autozero(struct tsl258x_chip *chip)
+ 				TSL258X_CMD_REG | TSL258X_CNTRL, ret);
+ 		return;
+ 	}
++	taos_hold_lux(chip);
+ }
+ 
+ static void autozero_work(struct work_struct *work)
+-- 
+2.43.0
